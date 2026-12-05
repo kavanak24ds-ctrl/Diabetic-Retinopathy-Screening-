@@ -1,0 +1,271 @@
+{
+  "trainedAt": "2026-12-05T12:23:18",
+  "device": "cpu",
+  "datasets": {
+    "aptos2019": {
+      "total": 3662,
+      "train": 2563,
+      "val": 549,
+      "test": 550,
+      "trainClassCounts": [
+        1263,
+        259,
+        699,
+        135,
+        207
+      ],
+      "dampenedWeights": [
+        0.496,
+        1.0952,
+        0.6667,
+        1.517,
+        1.2251
+      ]
+    },
+    "idrid": {
+      "total": 516,
+      "classCounts": [
+        168,
+        25,
+        168,
+        93,
+        62
+      ],
+      "note": "Held out completely for external cross-domain evaluation (never mixed into training)."
+    }
+  },
+  "models": {
+    "resnet18": {
+      "backbone": "resnet18",
+      "checkpointPath": "models\\dr_resnet18.pth",
+      "epochs": 3,
+      "bestValQwk": 0.7618,
+      "history": [
+        {
+          "epoch": 1,
+          "trainLoss": 1.2216,
+          "valQwk": 0.738,
+          "valAcc": 0.7158
+        },
+        {
+          "epoch": 2,
+          "trainLoss": 0.9308,
+          "valQwk": 0.7618,
+          "valAcc": 0.7468
+        },
+        {
+          "epoch": 3,
+          "trainLoss": 0.833,
+          "valQwk": 0.7597,
+          "valAcc": 0.7596
+        }
+      ],
+      "aptosTest": {
+        "n": 550,
+        "accuracy": 0.7455,
+        "qwk": 0.7694,
+        "referableSensitivity": 0.9283,
+        "referableSpecificity": 0.8685,
+        "referableAuc": 0.9621,
+        "confusionMatrix": [
+          [
+            264,
+            4,
+            3,
+            0,
+            0
+          ],
+          [
+            7,
+            9,
+            40,
+            0,
+            0
+          ],
+          [
+            10,
+            3,
+            137,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            29,
+            0,
+            0
+          ],
+          [
+            2,
+            1,
+            41,
+            0,
+            0
+          ]
+        ]
+      },
+      "idridExternal": {
+        "n": 516,
+        "accuracy": 0.4845,
+        "qwk": 0.5119,
+        "referableSensitivity": 0.904,
+        "referableSpecificity": 0.6477,
+        "referableAuc": 0.9071,
+        "confusionMatrix": [
+          [
+            111,
+            0,
+            57,
+            0,
+            0
+          ],
+          [
+            14,
+            0,
+            11,
+            0,
+            0
+          ],
+          [
+            29,
+            0,
+            139,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            92,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            60,
+            1,
+            0
+          ]
+        ]
+      }
+    },
+    "efficientnet_b0": {
+      "backbone": "efficientnet_b0",
+      "checkpointPath": "models\\dr_efficientnet_b0.pth",
+      "epochs": 3,
+      "bestValQwk": 0.8157,
+      "history": [
+        {
+          "epoch": 1,
+          "trainLoss": 1.5995,
+          "valQwk": 0.7227,
+          "valAcc": 0.7031
+        },
+        {
+          "epoch": 2,
+          "trainLoss": 0.8943,
+          "valQwk": 0.7701,
+          "valAcc": 0.7213
+        },
+        {
+          "epoch": 3,
+          "trainLoss": 0.7319,
+          "valQwk": 0.8157,
+          "valAcc": 0.7432
+        }
+      ],
+      "aptosTest": {
+        "n": 550,
+        "accuracy": 0.7564,
+        "qwk": 0.8176,
+        "referableSensitivity": 0.9103,
+        "referableSpecificity": 0.9205,
+        "referableAuc": 0.9793,
+        "confusionMatrix": [
+          [
+            262,
+            6,
+            2,
+            0,
+            1
+          ],
+          [
+            4,
+            29,
+            15,
+            0,
+            8
+          ],
+          [
+            4,
+            11,
+            85,
+            17,
+            33
+          ],
+          [
+            0,
+            1,
+            5,
+            13,
+            10
+          ],
+          [
+            1,
+            3,
+            6,
+            7,
+            27
+          ]
+        ]
+      },
+      "idridExternal": {
+        "n": 516,
+        "accuracy": 0.4186,
+        "qwk": 0.5659,
+        "referableSensitivity": 0.8793,
+        "referableSpecificity": 0.7409,
+        "referableAuc": 0.902,
+        "confusionMatrix": [
+          [
+            100,
+            25,
+            19,
+            6,
+            18
+          ],
+          [
+            10,
+            8,
+            2,
+            2,
+            3
+          ],
+          [
+            25,
+            8,
+            60,
+            14,
+            61
+          ],
+          [
+            3,
+            1,
+            15,
+            12,
+            62
+          ],
+          [
+            1,
+            1,
+            16,
+            8,
+            36
+          ]
+        ]
+      }
+    }
+  }
+}

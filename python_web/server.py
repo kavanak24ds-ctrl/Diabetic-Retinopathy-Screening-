@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 import dr_engine as eng
+import ophthalmologist_finder as oph
 
 UI_DIR = eng.ROOT_DIR / "ui"
 REPORTS_DIR = eng.REPORTS_DIR
@@ -82,7 +83,38 @@ class RetinaHandler(BaseHTTPRequestHandler):
 
         try:
             if action in ("init", "get_camp_summary"):
-                self._send_json({"kind": "camp_summary", "campSummary": eng.get_camp_summary()})
+                self._send_json({
+                    "kind": "camp_summary",
+                    "campSummary": eng.get_camp_summary(),
+                    "phcPresets": oph.get_phc_presets(),
+                    "modelMetrics": eng.get_training_metrics(),
+                })
+                return
+
+            if action == "recommend_ophthalmologists":
+                rec_out = oph.recommend_ophthalmologists(
+                    phc_id=payload.get("phcId"),
+                    phc_query=payload.get("phcLocation"),
+                    triage_tier=str(payload.get("triageTier", "NEEDS_REVIEW")),
+                    lat=payload.get("lat"),
+                    lon=payload.get("lon"),
+                    allow_live_search=bool(payload.get("allowLiveSearch", False)),
+                )
+                with _SESSION_LOCK:
+                    if _LAST_SESSION:
+                        _LAST_SESSION["ophthalmologists"] = rec_out
+                self._send_json({
+                    "kind": "ophthalmologist_recommendations",
+                    "ophthalmologists": rec_out,
+                })
+                return
+
+            if action == "select_ophthalmologist":
+                chosen = str(payload.get("recommendedOphthalmologist", "")).strip()
+                with _SESSION_LOCK:
+                    if _LAST_SESSION and "patientMeta" in _LAST_SESSION:
+                        _LAST_SESSION["patientMeta"]["recommendedOphthalmologist"] = chosen
+                self._send_json({"kind": "ophthalmologist_selected", "recommendedOphthalmologist": chosen})
                 return
 
             if action == "run_demo_case":
@@ -126,10 +158,17 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "No active screening session"}, status=400)
                     return
                 meta = sess["patientMeta"]
+                rec_oph = str(payload.get("recommendedOphthalmologist") or meta.get("recommendedOphthalmologist") or "").strip()
+                if not rec_oph and sess.get("ophthalmologists", {}).get("recommendations"):
+                    top_o = sess["ophthalmologists"]["recommendations"][0]
+                    rec_oph = f"{top_o['doctorName']} ({top_o['hospitalName']})"
                 rec = {
+                    "patientName": meta.get("patientName", "Walk-in Patient"),
                     "patientId": meta.get("patientId", "PHC-001"),
                     "age": meta.get("age", 0),
                     "diabetesYears": meta.get("diabetesYears", 0),
+                    "phcLocation": meta.get("phcLocation", "Primary Health Centre"),
+                    "recommendedOphthalmologist": rec_oph,
                     "qualityStatus": sess["quality"]["status"],
                     "gradeIndex": sess["pred"]["gradeIndex"],
                     "gradeName": sess["pred"]["gradeName"],
@@ -148,6 +187,9 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 if not sess or "prep" not in sess:
                     self._send_json({"error": "Run a gradable image first"}, status=400)
                     return
+                if payload.get("recommendedOphthalmologist"):
+                    sess["patientMeta"] = dict(sess["patientMeta"])
+                    sess["patientMeta"]["recommendedOphthalmologist"] = str(payload["recommendedOphthalmologist"])
                 pdf_path = eng.generate_pdf_report(
                     sess,
                     str(payload.get("overlayMode", "gradcam")),
@@ -168,6 +210,13 @@ class RetinaHandler(BaseHTTPRequestHandler):
 
 def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
     quality = eng.check_fundus_quality(rgb)
+    phc_recs = oph.recommend_ophthalmologists(
+        phc_id=meta.get("phcId"),
+        phc_query=meta.get("phcLocation"),
+        triage_tier="RECAPTURE" if not quality["isGradable"] else "NEEDS_REVIEW",
+        lat=meta.get("lat"),
+        lon=meta.get("lon"),
+    )
     if not quality["isGradable"]:
         tri = eng.evaluate_triage(
             quality,
@@ -176,13 +225,25 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         )
         with _SESSION_LOCK:
             _LAST_SESSION.clear()
-            _LAST_SESSION.update({"patientMeta": meta, "quality": quality, "triage": tri})
+            _LAST_SESSION.update({
+                "patientMeta": meta,
+                "quality": quality,
+                "triage": tri,
+                "ophthalmologists": phc_recs,
+            })
         return {
             "kind": "screening_result",
             "isGradable": False,
+            "patientName": meta.get("patientName", "Walk-in Patient"),
+            "patientId": meta.get("patientId", "PHC-2026-001"),
+            "phcLocation": phc_recs["originLabel"],
+            "uploadSource": meta.get("uploadSource", "upload" if meta.get("filename") else "demo"),
+            "filename": meta.get("filename", ""),
+            "qualityMetrics": quality["metrics"],
             "qualityReasons": quality["reasons"],
             "recaptureAdvice": quality["recaptureAdvice"],
             "originalUri": eng.encode_rgb_uri(rgb),
+            "ophthalmologists": phc_recs,
         }
 
     prep = eng.preprocess_fundus(rgb, target_size=224)
@@ -190,6 +251,14 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
     xai = eng.compute_xai_and_lesions(prep, pred)
     tri = eng.evaluate_triage(quality, pred, xai["lesions"])
     lang = str(meta.get("language", "en"))
+
+    phc_recs = oph.recommend_ophthalmologists(
+        phc_id=meta.get("phcId"),
+        phc_query=meta.get("phcLocation"),
+        triage_tier=tri["tier"],
+        lat=meta.get("lat"),
+        lon=meta.get("lon"),
+    )
 
     with _SESSION_LOCK:
         _LAST_SESSION.clear()
@@ -200,19 +269,32 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
             "pred": pred,
             "triage": tri,
             "blendedForPdf": xai["blendedForPdf"],
+            "ophthalmologists": phc_recs,
         })
 
     return {
         "kind": "screening_result",
         "isGradable": True,
+        "patientName": meta.get("patientName", "Walk-in Patient"),
+        "patientId": meta.get("patientId", "PHC-2026-001"),
+        "age": meta.get("age", 0),
+        "diabetesYears": meta.get("diabetesYears", 0),
+        "phcLocation": phc_recs["originLabel"],
+        "uploadSource": meta.get("uploadSource", "upload" if meta.get("filename") else "demo"),
+        "filename": meta.get("filename", ""),
         "colorState": tri["colorState"],
+        "triageTier": tri["tier"],
         "triageLabel": tri["label"],
         "gradeIndex": pred["gradeIndex"],
         "gradeName": pred["gradeName"],
         "modelName": pred["modelName"],
+        "isTrainedModel": pred.get("isTrainedModel", False),
         "confidence": pred["confidence"],
         "probabilities": pred["probabilities"],
         "reviewReasons": tri["reviewReasons"],
+        "qualityStatus": quality["status"],
+        "qualityMetrics": quality["metrics"],
+        "lesionCounts": xai["lesions"]["counts"],
         "originalUri": eng.encode_rgb_uri(prep["enhancedRGB"]),
         "gradcamLayerUri": xai["gradcamLayerUri"],
         "gradcamLabel": xai["gradcamLabel"],
@@ -221,6 +303,7 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         "lesionLayerUri": xai["lesionLayerUri"],
         "adviceByLang": tri["advice"],
         "voiceDataUri": eng.get_voice_uri(tri["tier"], lang),
+        "ophthalmologists": phc_recs,
     }
 
 

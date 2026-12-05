@@ -32,9 +32,67 @@ DEMO_DIR = ROOT_DIR / "assets" / "demo_cases"
 AUDIO_DIR = ROOT_DIR / "assets" / "audio"
 CAMP_DIR = ROOT_DIR / "camp_logs"
 REPORTS_DIR = ROOT_DIR / "reports"
+MODELS_DIR = ROOT_DIR / "models"
 
 _LOG_LOCK = threading.Lock()
+_MODEL_LOCK = threading.Lock()
+_TRAINED_MODELS: Dict[str, Any] = {}
 GRADE_LABELS = ["No DR", "Mild", "Moderate", "Severe", "Proliferative"]
+
+_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+_IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
+
+def _canonical_backbone(backbone: str) -> str:
+    b = (backbone or "resnet18").lower().strip()
+    if "efficientnet" in b:
+        return "efficientnet_b0"
+    return "resnet18"
+
+
+def _get_trained_cnn(backbone: str) -> Any:
+    bk = _canonical_backbone(backbone)
+    ckpt = MODELS_DIR / f"dr_{bk}.pth"
+    if not ckpt.exists():
+        return None
+    with _MODEL_LOCK:
+        if bk in _TRAINED_MODELS:
+            return _TRAINED_MODELS[bk]
+        try:
+            import torch
+            import timm
+            model = timm.create_model(bk, pretrained=False, num_classes=5)
+            state = torch.load(ckpt, map_location="cpu")
+            model.load_state_dict(state)
+            model.eval()
+            _TRAINED_MODELS[bk] = (model, torch)
+            return _TRAINED_MODELS[bk]
+        except Exception as exc:
+            print(f"[MODEL] Failed loading trained checkpoint {ckpt}: {exc}")
+            return None
+
+
+def _rgb_batch_to_tensor(rgb_batch: np.ndarray, torch_mod: Any) -> Any:
+    # rgb_batch: (B, H, W, 3) float in [0, 1]
+    arr = (rgb_batch.astype(np.float32) - _IMAGENET_MEAN) / _IMAGENET_STD
+    arr = np.transpose(arr, (0, 3, 1, 2))
+    return torch_mod.from_numpy(np.ascontiguousarray(arr))
+
+
+def get_training_metrics() -> Dict[str, Any]:
+    metrics_path = MODELS_DIR / "training_metrics.json"
+    available = {
+        "resnet18": (MODELS_DIR / "dr_resnet18.pth").exists(),
+        "efficientnet_b0": (MODELS_DIR / "dr_efficientnet_b0.pth").exists(),
+    }
+    if metrics_path.exists():
+        try:
+            data = json.loads(metrics_path.read_text(encoding="utf-8"))
+            data["checkpointsAvailable"] = available
+            return data
+        except Exception:
+            pass
+    return {"checkpointsAvailable": available, "models": {}}
 
 
 # ---------------------------------------------------------------------------
@@ -202,14 +260,74 @@ def ensure_demo_cases() -> Dict[str, Path]:
 
 def load_rgb_float(source: Any) -> np.ndarray:
     if isinstance(source, (str, Path)):
-        im = Image.open(source).convert("RGB")
+        im = Image.open(source)
     elif isinstance(source, bytes):
-        im = Image.open(io.BytesIO(source)).convert("RGB")
+        im = Image.open(io.BytesIO(source))
     elif isinstance(source, Image.Image):
-        im = source.convert("RGB")
+        im = source
     else:
         raise ValueError("Unsupported image source")
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        bg = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+        im = Image.alpha_composite(bg, rgba).convert("RGB")
+    else:
+        im = im.convert("RGB")
     return np.asarray(im, dtype=np.float64) / 255.0
+
+
+def _strip_outer_bright_bg(img_rgb: np.ndarray) -> np.ndarray:
+    """Remove white/light-gray outer canvas padding connected to image edges."""
+    h, w, _ = img_rgb.shape
+    csize = max(2, min(8, h // 20, w // 20))
+    corners = [
+        img_rgb[:csize, :csize],
+        img_rgb[:csize, -csize:],
+        img_rgb[-csize:, :csize],
+        img_rgb[-csize:, -csize:],
+    ]
+    bright_corners = sum(
+        1 for c in corners
+        if float(c.mean()) > 0.80 and float((c.max(axis=2) - c.min(axis=2)).mean()) < 0.12
+    )
+    if bright_corners < 2:
+        return img_rgb
+
+    mx = img_rgb.max(axis=2)
+    mn = img_rgb.min(axis=2)
+    cand = (mn > 0.76) & ((mx - mn) < 0.16)
+    if not (cand[0, :].any() or cand[-1, :].any() or cand[:, 0].any() or cand[:, -1].any()):
+        return img_rgb
+
+    try:
+        from scipy.ndimage import label as nd_label
+        lbl, _ = nd_label(cand)
+        border_ids = np.unique(np.concatenate([lbl[0, :], lbl[-1, :], lbl[:, 0], lbl[:, -1]]))
+        border_ids = border_ids[border_ids > 0]
+        if len(border_ids) == 0:
+            return img_rgb
+        bg = np.isin(lbl, border_ids)
+    except Exception:
+        from collections import deque
+        bg = np.zeros((h, w), dtype=bool)
+        bg[0, :] = cand[0, :]
+        bg[-1, :] = cand[-1, :]
+        bg[:, 0] = cand[:, 0]
+        bg[:, -1] = cand[:, -1]
+        q = deque(zip(*np.where(bg)))
+        while q:
+            r, c = q.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < h and 0 <= nc < w and not bg[nr, nc] and cand[nr, nc]:
+                    bg[nr, nc] = True
+                    q.append((nr, nc))
+
+    # Strip 1px anti-aliased halo around outer white canvas
+    bg = _dilate_disk(bg, 1)
+    out = img_rgb.copy()
+    out[bg] = 0.0
+    return out
 
 
 def check_fundus_quality(img_rgb: np.ndarray) -> Dict[str, Any]:
@@ -225,6 +343,7 @@ def check_fundus_quality(img_rgb: np.ndarray) -> Dict[str, Any]:
     else:
         im_work = img_rgb.copy()
 
+    im_work = _strip_outer_bright_bg(im_work)
     h, w, _ = im_work.shape
     r, g, b = im_work[:, :, 0], im_work[:, :, 1], im_work[:, :, 2]
     lum = 0.2989 * r + 0.5870 * g + 0.1140 * b
@@ -261,13 +380,13 @@ def check_fundus_quality(img_rgb: np.ndarray) -> Dict[str, Any]:
     else:
         lap_var, tenengrad = 0.0, 0.0
 
-    if fov_mask.sum() >= 50:
-        lv = lum[fov_mask]
+    if interior.sum() >= 50:
+        lv = lum[interior]
         mean_lum = float(lv.mean())
-        dark_frac = float((lv < 0.08).mean())
-        bright_frac = float((lv > 0.92).mean())
+        dark_frac = float((lv < 0.07).mean())
+        bright_frac = float((lv > 0.94).mean())
         sm_l = _gaussian_blur_2d(lum, 12.0)
-        p10, p90 = np.percentile(sm_l[fov_mask], [10, 90])
+        p10, p90 = np.percentile(sm_l[interior], [10, 90])
         uneven_drop = float(p90 - p10)
     else:
         mean_lum, dark_frac, bright_frac, uneven_drop = 0.0, 1.0, 0.0, 1.0
@@ -294,16 +413,16 @@ def check_fundus_quality(img_rgb: np.ndarray) -> Dict[str, Any]:
         border_reasons.append(f"Dim illumination (brightness {mean_lum:.2f}).")
         advice.append("Slightly brighter lighting may improve vessel visibility.")
 
-    if mean_lum > 0.82 or bright_frac > 0.18:
+    if mean_lum > 0.85 or bright_frac > 0.28:
         reject_reasons.append(f"Severe glare or overexposure ({bright_frac*100:.0f}% saturated).")
         advice.append("Tilt camera slightly to avoid flash reflection and dim harsh ambient light.")
-    elif mean_lum > 0.72 or bright_frac > 0.08:
+    elif mean_lum > 0.74 or bright_frac > 0.12:
         border_reasons.append(f"Mild glare detected ({bright_frac*100:.0f}% bright area).")
 
-    if uneven_drop > 0.42:
+    if uneven_drop > 0.58:
         reject_reasons.append(f"Uneven crescent lighting across retina (swing {uneven_drop:.2f}).")
         advice.append("Align camera straight with the pupil to remove shadows.")
-    elif uneven_drop > 0.30:
+    elif uneven_drop > 0.38:
         border_reasons.append(f"Moderately uneven lighting (swing {uneven_drop:.2f}).")
 
     if fov_area_ratio >= 0.22:
@@ -358,6 +477,15 @@ def _local_clahe_2d(ch: np.ndarray, fov: np.ndarray) -> np.ndarray:
 
 
 def preprocess_fundus(img_rgb: np.ndarray, target_size: int = 224) -> Dict[str, Any]:
+    h0, w0, _ = img_rgb.shape
+    if max(h0, w0) > 768:
+        scale0 = 768.0 / float(max(h0, w0))
+        nh, nw = max(32, int(round(h0 * scale0))), max(32, int(round(w0 * scale0)))
+        img_rgb = np.asarray(
+            Image.fromarray((np.clip(img_rgb, 0.0, 1.0) * 255).round().astype(np.uint8)).resize((nw, nh), Image.BILINEAR),
+            dtype=np.float64,
+        ) / 255.0
+    img_rgb = _strip_outer_bright_bg(img_rgb)
     h, w, _ = img_rgb.shape
     fov_full = _fill_holes_4way(np.max(img_rgb, axis=2) > 0.045)
     ys, xs = np.where(fov_full)
@@ -401,10 +529,32 @@ def preprocess_fundus(img_rgb: np.ndarray, target_size: int = 224) -> Dict[str, 
 
 
 # ---------------------------------------------------------------------------
-# Module 3: Grading (Demo Scorer when no trained model weights loaded)
+# Module 3: Grading (Uses Trained APTOS CNN when available, else Demo Scorer)
 # ---------------------------------------------------------------------------
 
 def predict_dr_grade(prep: Dict[str, Any], backbone: str = "resnet18") -> Dict[str, Any]:
+    bk = _canonical_backbone(backbone)
+    loaded = _get_trained_cnn(bk)
+    if loaded is not None:
+        model, torch_mod = loaded
+        inp = _rgb_batch_to_tensor(prep["enhancedRGB"][None, ...], torch_mod)
+        with torch_mod.no_grad():
+            logits = model(inp)
+            probs = torch_mod.softmax(logits, dim=1)[0].cpu().numpy().astype(np.float64)
+        order = np.argsort(-probs)
+        best = int(order[0])
+        nice_name = "EfficientNet-B0" if bk == "efficientnet_b0" else "ResNet-18"
+        return {
+            "gradeIndex": best,
+            "gradeName": GRADE_LABELS[best],
+            "probabilities": [float(x) for x in probs],
+            "confidence": float(probs[best]),
+            "top2Margin": float(probs[order[0]] - probs[order[1]]),
+            "modelName": f"{nice_name} (Trained on APTOS 2019)",
+            "backboneKey": bk,
+            "isTrainedModel": True,
+        }
+
     g = prep["claheGreen"]
     r = prep["enhancedRGB"][:, :, 0]
     fov = prep["fovMask"]
@@ -428,6 +578,7 @@ def predict_dr_grade(prep: Dict[str, Any], backbone: str = "resnet18") -> Dict[s
         "confidence": float(probs[best]),
         "top2Margin": float(probs[order[0]] - probs[order[1]]),
         "modelName": f"{backbone} (Demo Mode — Train CNN on APTOS for clinical weights)",
+        "backboneKey": bk,
         "isTrainedModel": False,
     }
 
@@ -450,20 +601,64 @@ def _hot_rgb(heatmap: np.ndarray) -> np.ndarray:
     return np.stack([r, g, b], axis=-1)
 
 
+def _compute_real_gradcam(img: np.ndarray, fov: np.ndarray, backbone: str, target_class: int) -> np.ndarray | None:
+    loaded = _get_trained_cnn(backbone)
+    if loaded is None:
+        return None
+    model, torch_mod = loaded
+    target_layer = model.conv_head if hasattr(model, "conv_head") else model.layer4
+    acts: List[Any] = []
+    grads: List[Any] = []
+
+    def fwd_hook(_m: Any, _inp: Any, out: Any) -> None:
+        acts.append(out.detach())
+
+    def bwd_hook(_m: Any, _gin: Any, gout: Any) -> None:
+        grads.append(gout[0].detach())
+
+    h1 = target_layer.register_forward_hook(fwd_hook)
+    h2 = target_layer.register_full_backward_hook(bwd_hook)
+    try:
+        inp = _rgb_batch_to_tensor(img[None, ...], torch_mod).requires_grad_(True)
+        model.zero_grad()
+        logits = model(inp)
+        score = logits[0, target_class]
+        score.backward()
+        if not acts or not grads:
+            return None
+        a = acts[0][0]  # (C, H', W')
+        g = grads[0][0]  # (C, H', W')
+        weights = g.mean(dim=(1, 2), keepdim=True)
+        cam_small = torch_mod.relu((weights * a).sum(dim=0))
+        cam_np = cam_small.cpu().numpy().astype(np.float64)
+        cam_pil = Image.fromarray(cam_np.astype(np.float32), mode="F").resize((img.shape[1], img.shape[0]), Image.BILINEAR)
+        cam = np.maximum(np.asarray(cam_pil, dtype=np.float64), 0.0) * fov.astype(np.float64)
+        if cam.max() > 0:
+            cam /= cam.max()
+        return cam
+    finally:
+        h1.remove()
+        h2.remove()
+
+
 def compute_xai_and_lesions(prep: Dict[str, Any], pred: Dict[str, Any]) -> Dict[str, Any]:
     img = prep["enhancedRGB"]
     r, g, b = img[:, :, 0], prep["claheGreen"], img[:, :, 2]
     fov = prep["fovMask"]
     h, w = g.shape
     interior = _erode_disk(fov, max(4, int(round(0.04 * min(h, w)))))
+    bk = pred.get("backboneKey", "resnet18")
 
-    # 1. Grad-CAM attention proxy (masked inside eroded FOV)
-    sal = np.abs(g - _gaussian_blur_2d(g, 8.0)) * interior.astype(np.float64)
-    cam = np.maximum(_gaussian_blur_2d(sal, 6.0), 0.0) * fov.astype(np.float64)
-    if cam.max() > 0:
-        cam /= cam.max()
+    # 1. Real CNN Grad-CAM when trained weights exist, else saliency proxy
+    cam = _compute_real_gradcam(img, fov, bk, int(pred["gradeIndex"])) if pred.get("isTrainedModel") else None
+    is_real_cam = cam is not None
+    if cam is None:
+        sal = np.abs(g - _gaussian_blur_2d(g, 8.0)) * interior.astype(np.float64)
+        cam = np.maximum(_gaussian_blur_2d(sal, 6.0), 0.0) * fov.astype(np.float64)
+        if cam.max() > 0:
+            cam /= cam.max()
 
-    # 2. Fast Patch-Occlusion LIME (6x6 grid, 30 perturbations)
+    # 2. Fast Patch-Occlusion LIME (6x6 grid, 30 perturbations; batched on trained CNN when loaded)
     grid = 6
     num_samples = 30
     rng = np.random.default_rng(7)
@@ -488,15 +683,30 @@ def compute_xai_and_lesions(prep: Dict[str, Any], pred: Dict[str, Any]) -> Dict[
         y_vec = np.zeros(num_samples, dtype=np.float64)
         target_col = pred["gradeIndex"]
         act_arr = np.array(active_ids)
+        loaded_cnn = _get_trained_cnn(bk) if pred.get("isTrainedModel") else None
 
-        for s in range(num_samples):
-            row_mask = np.ones(n_act, dtype=bool) if s == 0 else (rng.random(n_act) > 0.4)
-            z_mat[s, :] = row_mask.astype(np.float64)
-            off_ids = act_arr[~row_mask]
-            keep = ~np.isin(patch_map, off_ids) if len(off_ids) else np.ones((h, w), dtype=bool)
-            pert = np.where(keep[..., None], img, occ)
-            p_res = predict_dr_grade({"enhancedRGB": pert, "claheGreen": pert[:, :, 1], "fovMask": fov})
-            y_vec[s] = p_res["probabilities"][target_col]
+        if loaded_cnn is not None:
+            model, torch_mod = loaded_cnn
+            pert_batch = np.zeros((num_samples, h, w, 3), dtype=np.float32)
+            for s in range(num_samples):
+                row_mask = np.ones(n_act, dtype=bool) if s == 0 else (rng.random(n_act) > 0.4)
+                z_mat[s, :] = row_mask.astype(np.float64)
+                off_ids = act_arr[~row_mask]
+                keep = ~np.isin(patch_map, off_ids) if len(off_ids) else np.ones((h, w), dtype=bool)
+                pert_batch[s] = np.where(keep[..., None], img, occ)
+            with torch_mod.no_grad():
+                logits = model(_rgb_batch_to_tensor(pert_batch, torch_mod))
+                probs_b = torch_mod.softmax(logits, dim=1).cpu().numpy()
+            y_vec = probs_b[:, target_col].astype(np.float64)
+        else:
+            for s in range(num_samples):
+                row_mask = np.ones(n_act, dtype=bool) if s == 0 else (rng.random(n_act) > 0.4)
+                z_mat[s, :] = row_mask.astype(np.float64)
+                off_ids = act_arr[~row_mask]
+                keep = ~np.isin(patch_map, off_ids) if len(off_ids) else np.ones((h, w), dtype=bool)
+                pert = np.where(keep[..., None], img, occ)
+                p_res = predict_dr_grade({"enhancedRGB": pert, "claheGreen": pert[:, :, 1], "fovMask": fov}, backbone=bk)
+                y_vec[s] = p_res["probabilities"][target_col]
 
         dists = np.sqrt(((1.0 - z_mat) ** 2).sum(axis=1)) / math.sqrt(n_act)
         w_s = np.exp(-(dists ** 2) / (0.4 ** 2))
@@ -563,7 +773,10 @@ def compute_xai_and_lesions(prep: Dict[str, Any], pred: Dict[str, Any]) -> Dict[
 
     return {
         "gradcamLayerUri": encode_rgba_uri(_jet_rgb(cam), cam),
-        "gradcamLabel": "Attention Heatmap (Demo Proxy — Train CNN for true Grad-CAM)",
+        "gradcamLabel": (
+            f"Grad-CAM ({bk} Trained CNN)" if is_real_cam
+            else "Attention Heatmap (Demo Proxy — Train CNN for true Grad-CAM)"
+        ),
         "limeLayerUri": encode_rgba_uri(_hot_rgb(lime), lime),
         "limeLabel": "LIME Regional Contribution (Patch Surrogate)",
         "lesionLayerUri": encode_rgba_uri(les_rgb, les_a),
@@ -709,6 +922,11 @@ def append_camp_record(rec: Dict[str, Any]) -> Dict[str, Any]:
     CAMP_DIR.mkdir(parents=True, exist_ok=True)
     json_path = CAMP_DIR / "camp_records.json"
     csv_path = CAMP_DIR / "camp_records.csv"
+    fieldnames = [
+        "patientName", "patientId", "age", "diabetesYears", "phcLocation",
+        "recommendedOphthalmologist", "qualityStatus", "gradeIndex", "gradeName",
+        "confidence", "triageTier", "clinicianStatus", "clinicianComment",
+    ]
     with _LOG_LOCK:
         records: List[Dict[str, Any]] = []
         if json_path.exists():
@@ -719,11 +937,13 @@ def append_camp_record(rec: Dict[str, Any]) -> Dict[str, Any]:
         records.append(rec)
         json_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
         if records:
-            keys = list(records[0].keys())
+            extra = [k for r in records for k in r.keys() if k not in fieldnames]
+            all_cols = fieldnames + list(dict.fromkeys(extra))
             with csv_path.open("w", newline="", encoding="utf-8") as f:
-                w = csv.DictWriter(f, fieldnames=keys)
+                w = csv.DictWriter(f, fieldnames=all_cols, extrasaction="ignore")
                 w.writeheader()
-                w.writerows(records)
+                for r in records:
+                    w.writerow({col: r.get(col, "") for col in all_cols})
         return _summarize_records(records)
 
 
@@ -790,11 +1010,15 @@ def generate_pdf_report(session: Dict[str, Any], overlay_mode: str, clin_status:
     ax.text(0.93, 0.928, datetime.now().strftime("%d-%b-%Y %H:%M"), fontsize=9, ha="right", color="#334155")
 
     # Patient card
-    ax.add_patch(patches.Rectangle((0.05, 0.815), 0.90, 0.070, facecolor="#FAF8F6", edgecolor="#CBD5E1"))
-    ax.text(0.07, 0.858, f"Patient ID: {pid}     |     Age: {meta.get('age','--')} yrs     |     Diabetes Duration: {meta.get('diabetesYears','--')} yrs",
-            fontsize=10, fontweight="bold", color="#1E293B")
-    ax.text(0.07, 0.830, f"Quality Gate: {session['quality']['status']}     |     Model: {session['pred']['modelName']}",
-            fontsize=8.5, color="#475569")
+    pname = str(meta.get("patientName") or "Walk-in Patient").strip()
+    phc_loc = str(meta.get("phcLocation") or "Primary Health Centre").strip()
+    ax.add_patch(patches.Rectangle((0.05, 0.805), 0.90, 0.082, facecolor="#FAF8F6", edgecolor="#CBD5E1"))
+    ax.text(0.07, 0.862, f"Patient: {pname}   |   ID: {pid}   |   Age: {meta.get('age','--')} yrs   |   DM: {meta.get('diabetesYears','--')} yrs",
+            fontsize=9.6, fontweight="bold", color="#1E293B")
+    ax.text(0.07, 0.838, f"PHC / Hospital: {phc_loc}   |   Quality Gate: {session['quality']['status']}",
+            fontsize=8.5, color="#334155")
+    ax.text(0.07, 0.815, f"Model: {session['pred']['modelName']}",
+            fontsize=8.2, color="#475569")
 
     # Triage banner
     tri = session["triage"]
@@ -841,12 +1065,18 @@ def generate_pdf_report(session: Dict[str, Any], overlay_mode: str, clin_status:
     ax_bar.spines["top"].set_visible(False)
     ax_bar.spines["right"].set_visible(False)
 
-    # Advice & clinician review
-    ax.add_patch(patches.Rectangle((0.05, 0.105), 0.90, 0.125, facecolor="#F8FAFC", edgecolor="#CBD5E1"))
-    ax.text(0.07, 0.208, "Recommended Action & Clinician Review:", fontsize=9.5, fontweight="bold", color="#1E293B")
-    ax.text(0.07, 0.175, tri["advice"]["en"], fontsize=8.5, color="#334155", wrap=True)
-    ax.text(0.07, 0.122, f"Clinician Decision: {clin_status or 'Pending'}   |   Notes: {clin_note or 'None'}",
-            fontsize=8.5, fontweight="bold", color="#1E293B")
+    # Advice, nearby ophthalmologist referral & clinician review
+    rec_oph = str(meta.get("recommendedOphthalmologist") or "").strip()
+    if not rec_oph and session.get("ophthalmologists", {}).get("recommendations"):
+        top_o = session["ophthalmologists"]["recommendations"][0]
+        rec_oph = f"{top_o['doctorName']} — {top_o['hospitalName']} ({top_o['distanceKm']} km, Ph: {top_o['phone']})"
+
+    ax.add_patch(patches.Rectangle((0.05, 0.100), 0.90, 0.135, facecolor="#F8FAFC", edgecolor="#CBD5E1"))
+    ax.text(0.07, 0.214, "Recommended Action, Nearby Ophthalmologist & Clinician Review:", fontsize=9.3, fontweight="bold", color="#1E293B")
+    ax.text(0.07, 0.184, tri["advice"]["en"], fontsize=8.3, color="#334155", wrap=True)
+    ax.text(0.07, 0.148, f"Nearby Referral: {rec_oph or 'Nearest District Eye Wing / Ophthalmologist'}", fontsize=8.2, fontweight="bold", color="#0F766E")
+    ax.text(0.07, 0.115, f"Clinician Decision: {clin_status or 'Pending'}   |   Notes: {clin_note or 'None'}",
+            fontsize=8.3, fontweight="bold", color="#1E293B")
 
     # Disclaimer footer
     ax.add_patch(patches.Rectangle((0.05, 0.035), 0.90, 0.055, facecolor="#FFF1F2", edgecolor="#FDA4AF"))
