@@ -1,0 +1,14 @@
+# Datasets & large trained checkpoints (keep outside git; >100MB breaks GitHub)
+data/
+models/*.mat
+models/*.pth
+models/*.onnx
+
+# Runtime outputs & Python caches
+reports/*.pdf
+camp_logs/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db

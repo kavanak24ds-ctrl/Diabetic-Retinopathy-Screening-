@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inside the Retina — Explainable DR Screening</title>
+  <link rel="stylesheet" href="css/theme_retina.css" />
+</head>
+<body data-state="idle">
+  <!-- Living Warm Light Gradient Backdrop -->
+  <div class="retina-bg" aria-hidden="true"></div>
+
+  <!-- Faint Pulsing & Drifting Retinal Blood Vessels (SVG) -->
+  <svg class="vessel-backdrop" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <g class="vessel-group">
+      <path class="vessel-path" stroke-width="2.4" d="M-40,180 C180,220 290,340 480,310 C640,285 780,150 980,210" />
+      <path class="vessel-path" stroke-width="1.5" d="M290,340 C360,420 430,520 620,560 C770,590 920,510 1120,570" />
+      <path class="vessel-path teal-tint" stroke-width="2.0" d="M1480,120 C1250,180 1140,290 960,260 C820,235 690,140 530,170" />
+      <path class="vessel-path" stroke-width="1.4" d="M-20,740 C200,680 340,600 510,640 C680,680 830,790 1050,740" />
+      <path class="vessel-path teal-tint" stroke-width="1.6" d="M1460,720 C1240,640 1110,560 920,620 C790,660 660,780 490,830" />
+    </g>
+  </svg>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-badge" id="brandIcon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Explainable DR Screening &amp; Analysis</h1>
+          <p>ASHA Workers • Primary Health Centres • Rural India (SDG 3, 9, 10)</p>
+        </div>
+      </div>
+
+      <div class="top-controls">
+        <div class="state-pill" id="statePill">
+          <span id="stateIcon">●</span>
+          <span id="stateText">Ready • Calm Idle</span>
+        </div>
+
+        <nav class="nav-tabs" aria-label="Workspace Views">
+          <button class="tab-btn active" id="tabScreenBtn" onclick="switchMainTab('screening')">Screening</button>
+          <button class="tab-btn" id="tabCampBtn" onclick="switchMainTab('camp')">Camp Summary</button>
+        </nav>
+
+        <label class="motion-toggle">
+          <input type="checkbox" id="reduceMotionToggle" onchange="toggleReduceMotion(this.checked)" />
+          Reduce motion
+        </label>
+      </div>
+    </header>
+
+    <!-- WELCOME SCREEN -->
+    <section id="welcomeView" class="card welcome-card">
+      <div class="eye-hero" aria-hidden="true">
+        <div class="scan-ring"></div>
+        <svg width="210" height="210" viewBox="0 0 210 210">
+          <defs>
+            <radialGradient id="retinaGrad" cx="42%" cy="45%" r="55%">
+              <stop offset="0%" stop-color="#FFEAD5"/>
+              <stop offset="55%" stop-color="#F7A072"/>
+              <stop offset="100%" stop-color="#D96B52"/>
+            </radialGradient>
+          </defs>
+          <circle cx="105" cy="105" r="88" fill="url(#retinaGrad)" stroke="#FFFFFF" stroke-width="6"/>
+          <circle cx="72" cy="102" r="16" fill="#FFF3C4" opacity="0.9"/>
+          <path d="M72,102 Q105,65 152,72 M72,102 Q112,138 158,132 M72,102 Q92,50 115,34 M72,102 Q90,152 118,174"
+                stroke="#A93424" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.65"/>
+          <circle cx="122" cy="106" r="19" fill="#B54935" opacity="0.22"/>
+        </svg>
+      </div>
+
+      <div>
+        <h2 class="welcome-title">Inside the Retina: Explainable Diabetic Retinopathy Screening</h2>
+        <p class="welcome-sub">
+          Automated quality verification (blur, illumination, visibility), 5-grade ICDR analysis,
+          Grad-CAM &amp; LIME visual explanations with candidate lesion checks, voice guidance for ASHA
+          and PHC workers, and one-page referral PDF reports.
+        </p>
+        <div class="disclaimer-banner">
+          Screening Support Tool Only — Not a certified medical diagnostic device. Referable or flagged cases must be reviewed by an ophthalmologist.
+        </div>
+        <button class="btn btn-primary" onclick="enterScreening()">
+          Start Screening →
+        </button>
+      </div>
+    </section>
+
+    <!-- MAIN SCREENING VIEW -->
+    <main id="screeningView" class="hidden">
+      <!-- 5-Step Flow Bar -->
+      <div class="stepper" id="flowStepper">
+        <div class="step-item active" data-step="1"><span class="step-num">1</span> Upload</div>
+        <div class="step-item" data-step="2"><span class="step-num">2</span> Quality Check</div>
+        <div class="step-item" data-step="3"><span class="step-num">3</span> Result</div>
+        <div class="step-item" data-step="4"><span class="step-num">4</span> Explanation</div>
+        <div class="step-item" data-step="5"><span class="step-num">5</span> Report</div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Left Sidebar: Patient Info, Upload & Demo Mode -->
+        <aside class="card">
+          <h3 style="margin-top:0;">Patient &amp; Capture</h3>
+          <div class="form-row">
+            <label for="patientIdInput">Patient ID</label>
+            <input class="input-ctrl" id="patientIdInput" value="PHC-2026-001" />
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div class="form-row">
+              <label for="ageInput">Age (yrs)</label>
+              <input class="input-ctrl" id="ageInput" type="number" value="54" />
+            </div>
+            <div class="form-row">
+              <label for="dmInput">Diabetes (yrs)</label>
+              <input class="input-ctrl" id="dmInput" type="number" value="8" />
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="backboneSelect">CNN Model</label>
+            <select id="backboneSelect">
+              <option value="resnet18">ResNet-18 (Fast Baseline)</option>
+              <option value="efficientnetb0">EfficientNet-B0 (Compact)</option>
+            </select>
+          </div>
+
+          <input type="file" id="browserFileInput" accept="image/png,image/jpeg,image/bmp,image/tiff" class="hidden" onchange="handleBrowserFileUpload(event)" />
+          <button class="btn btn-primary" style="width:100%; justify-content:center; margin-bottom:14px;" onclick="triggerUpload()">
+            Upload Fundus Image
+          </button>
+
+          <hr style="border:none; border-top:1px solid #E2E8F0; margin:12px 0;" />
+          <label style="font-size:0.84rem; font-weight:700; color:#475569;">Demo Mode (Preloaded Cases)</label>
+          <div class="demo-grid">
+            <button class="demo-chip" onclick="runDemoCase('good')">✓ Normal (PASS)</button>
+            <button class="demo-chip" onclick="runDemoCase('borderline')">! Dim / Soft (Review)</button>
+            <button class="demo-chip" onclick="runDemoCase('blurry')">✕ Bad Blurry (Reject)</button>
+            <button class="demo-chip" onclick="runDemoCase('dark')">✕ Bad Dark (Reject)</button>
+            <button class="demo-chip" style="grid-column:span 2;" onclick="runDemoCase('lesions')">★ Sample With Lesions (Referable Demo)</button>
+          </div>
+        </aside>
+
+        <!-- Right Main Workspace -->
+        <section class="card scan-card" id="resultCard">
+          <div id="scanSweepEl" class="scan-sweep hidden"></div>
+
+          <!-- Empty/Initial Prompt -->
+          <div id="emptyStateBox" style="padding:32px 10px; text-align:center;">
+            <h3 style="margin:0 0 8px;">Select a Demo Case or Upload a Retinal Fundus Image</h3>
+            <p style="color:#475569; margin:0;">
+              Objective 1 checks blur, illumination, and retinal visibility before running DR grading and Grad-CAM/LIME explanations.
+            </p>
+          </div>
+
+          <!-- Quality Reject Box -->
+          <div id="rejectBox" class="hidden">
+            <div class="triage-banner">
+              <div>
+                <h3 class="triage-title">⚠ Image Rejected by Quality Gate — Recapture Required</h3>
+                <p id="rejectReasonsText" style="margin:4px 0 6px; font-weight:600;"></p>
+                <p id="rejectAdviceText" style="margin:0; color:#475569;"></p>
+              </div>
+            </div>
+            <div class="neutral-panel" style="max-width:340px; margin:0 auto;">
+              <h4>Rejected Capture Preview</h4>
+              <div class="fundus-stage"><img id="rejectPreviewImg" alt="Rejected fundus preview" /></div>
+            </div>
+          </div>
+
+          <!-- Full Result + Explanation + Report Box -->
+          <div id="analysisResultBox" class="hidden">
+            <!-- Green / Amber / Red Referral Card -->
+            <div class="triage-banner">
+              <div>
+                <h3 class="triage-title" id="triageHeading">● Status</h3>
+                <div id="triageSubline" style="font-weight:700; margin-bottom:4px;"></div>
+                <div id="reviewFlagsText" style="font-size:0.86rem; color:#9A3412;"></div>
+              </div>
+              <div style="text-align:right; min-width:115px;">
+                <div style="font-size:0.78rem; color:#475569; font-weight:700;">CONFIDENCE</div>
+                <div id="confBigText" style="font-size:1.55rem; font-weight:800;">--%</div>
+              </div>
+            </div>
+
+            <!-- Side-by-Side Neutral Still Image Panels -->
+            <div class="imaging-pair">
+              <div class="neutral-panel">
+                <h4>Preprocessed Retinal Fundus (CLAHE)</h4>
+                <div class="fundus-stage">
+                  <img id="origImgEl" alt="Preprocessed fundus" />
+                </div>
+              </div>
+
+              <div class="neutral-panel">
+                <h4 id="overlayTitleEl">Grad-CAM Attention Overlay</h4>
+                <div class="fundus-stage">
+                  <img id="overlayBaseImgEl" alt="Fundus base" />
+                  <img id="overlayHeatImgEl" alt="Explanation layer" style="opacity:0.55;" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Opacity Slider & Explanation Switcher -->
+            <div class="overlay-controls">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-soft" onclick="setOverlayMode('gradcam')">Grad-CAM</button>
+                <button class="btn btn-secondary" onclick="setOverlayMode('lime')">LIME</button>
+                <button class="btn btn-secondary" onclick="setOverlayMode('lesions')">Candidate Lesions</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:10px;">
+                <label for="opacitySlider" style="font-size:0.86rem; font-weight:700;">Overlay Opacity:</label>
+                <input id="opacitySlider" type="range" min="0" max="100" value="55" oninput="updateOverlayOpacity(this.value)" />
+                <span id="opacityValText" style="font-weight:700; width:38px;">55%</span>
+              </div>
+            </div>
+            <div style="font-size:0.82rem; color:#475569; margin:-6px 0 12px; font-weight:600;">
+              Note: Heatmaps and candidate lesion markers indicate regions of interest for visual review — NOT confirmed clinical lesions.
+            </div>
+
+            <!-- 5-Class Confidence Bars -->
+            <div class="conf-bars" id="confBarsContainer"></div>
+
+            <!-- Multilingual Voice Panel -->
+            <div class="voice-box">
+              <div style="flex:1; min-width:220px;">
+                <div style="font-size:0.82rem; font-weight:700; color:#475569;">VOICE &amp; REFERRAL GUIDANCE</div>
+                <div id="localizedAdviceText" style="font-size:0.93rem; font-weight:600; margin-top:3px;"></div>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <select id="langSelect" style="width:auto;" onchange="changeLanguage(this.value)">
+                  <option value="en">English</option>
+                  <option value="kn">ಕನ್ನಡ (Kannada)</option>
+                  <option value="hi">हिन्दी (Hindi)</option>
+                </select>
+                <button class="btn btn-primary" onclick="playVoiceClip()">▶ Play Result</button>
+                <div class="sound-wave" id="soundWaveEl" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+              <audio id="offlineAudioEl" class="hidden"></audio>
+            </div>
+
+            <!-- Clinician Review & 1-Page PDF Export -->
+            <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; flex:1;">
+                <select id="clinicianDecision" style="width:auto;">
+                  <option value="Accepted">Clinician: Accept AI Grade</option>
+                  <option value="Modified">Clinician: Modify Grade</option>
+                  <option value="Rejected">Clinician: Reject / Refer</option>
+                </select>
+                <input class="input-ctrl" id="clinicianComment" placeholder="Optional ophthalmologist/PHC note..." style="flex:1; min-width:180px;" />
+              </div>
+              <div style="display:flex; gap:8px;">
+                <button class="btn btn-secondary" onclick="saveCurrentToCamp()">Save to Camp Log</button>
+                <button class="btn btn-primary" onclick="generatePdfReport()">Generate 1-Page PDF</button>
+              </div>
+            </div>
+            <div id="actionStatusText" style="margin-top:8px; font-size:0.85rem; font-weight:700; color:#0F766E;"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- CAMP SUMMARY VIEW -->
+    <section id="campView" class="card hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <h2 style="margin:0;">PHC / Screening Camp Summary</h2>
+        <button class="btn btn-secondary" onclick="refreshCampSummary()">Refresh Summary</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-num" id="kpiTotal">0</div><div class="kpi-lbl">Patients Screened</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiReferable" style="color:#BE123C;">0</div><div class="kpi-lbl">Referable DR</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiReview" style="color:#B45309;">0</div><div class="kpi-lbl">Needs Review</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiNotRef" style="color:#15803D;">0</div><div class="kpi-lbl">Not Referable</div></div>
+      </div>
+
+      <h4 style="margin:0 0 8px;">5-Grade ICDR Distribution</h4>
+      <div class="conf-bars" id="campGradeBars" style="margin-bottom:18px;"></div>
+
+      <h4 style="margin:0 0 8px;">Recent Screening Records</h4>
+      <table class="camp-table">
+        <thead>
+          <tr><th>Patient ID</th><th>Quality</th><th>AI Grade</th><th>Confidence</th><th>Triage</th><th>Clinician Status</th></tr>
+        </thead>
+        <tbody id="campTableBody">
+          <tr><td colspan="6" style="color:#64748B;">No records saved yet.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <script src="js/bridge.js"></script>
+</body>
+</html>
