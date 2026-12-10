@@ -555,7 +555,7 @@ function handleBackendPayload(data) {
     setActiveStep(5);
     const statusEl = document.getElementById("actionStatusText");
     if (data.pdfUrl) {
-      statusEl.innerHTML = `✓ 1-Page PDF Ready: <a href="${data.pdfUrl}" target="_blank" download style="color:#38BDF8; text-decoration:underline;">Open / Download PDF Report</a>`;
+      statusEl.innerHTML = `✓ 1-Page PDF Ready: <a href="${data.pdfUrl}" target="_blank" download style="color:var(--blue); text-decoration:underline;">Open / Download PDF Report</a>`;
       window.open(data.pdfUrl, "_blank");
     } else {
       statusEl.textContent = `✓ 1-Page PDF saved: ${data.pdfPath}`;
@@ -620,15 +620,15 @@ function renderOphthalmologists(ophData, containerId, originTagId) {
       <div class="oph-card ${isSel ? "selected" : ""}">
         <div>
           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; margin-bottom:5px;">
-            <strong style="color:#FFFFFF; font-size:0.89rem; line-height:1.25;">${escHtml(o.doctorName)}</strong>
+            <strong class="oph-doc-name">${escHtml(o.doctorName)}</strong>
             <span class="oph-dist-badge">${escHtml(o.distanceKm)} km</span>
           </div>
-          <div style="font-size:0.82rem; font-weight:700; color:#93C5FD; margin-bottom:4px;">${escHtml(o.hospitalName)}</div>
+          <div class="oph-hosp-name">${escHtml(o.hospitalName)}</div>
           <div class="oph-meta">
             <div><strong>Specialty:</strong> ${escHtml(o.specialty)}</div>
             <div><strong>Type / Cost:</strong> ${escHtml(o.facilityType)} • ${escHtml(o.costTier)}</div>
             <div><strong>OPD:</strong> ${escHtml(o.opdHours)} | <strong>Ph:</strong> ${escHtml(o.phone)}</div>
-            <div style="color:#94A3B8; font-size:0.72rem; margin-top:2px;">${escHtml(o.source)}${o.hasLaserAndOct ? " • Laser & OCT Available" : ""}</div>
+            <div class="oph-source-note">${escHtml(o.source)}${o.hasLaserAndOct ? " • Laser & OCT Available" : ""}</div>
           </div>
         </div>
         <div class="oph-actions">
@@ -724,8 +724,8 @@ function renderModelBenchmarks(metrics) {
     const t = m.aptosTest || {};
     const id = m.idridExternal || {};
     html += `
-      <div style="padding:8px 10px; border-radius:10px; background:rgba(4,13,38,0.75); border:1px solid rgba(96,165,250,0.22); margin-bottom:7px;">
-        <strong style="color:#7DD3FC;">${escHtml(k)}</strong> (${m.epochs} epochs)<br/>
+      <div class="bench-item">
+        <strong class="bench-item-title">${escHtml(k)}</strong> (${m.epochs} epochs)<br/>
         APTOS Test: Acc <strong>${((t.accuracy || 0) * 100).toFixed(1)}%</strong> | QWK <strong>${t.qwk ?? "--"}</strong> | Ref AUC <strong>${t.referableAuc ?? "--"}</strong><br/>
         IDRiD Ext: Acc <strong>${((id.accuracy || 0) * 100).toFixed(1)}%</strong> | QWK <strong>${id.qwk ?? "--"}</strong> | Ref AUC <strong>${id.referableAuc ?? "--"}</strong>
       </div>
@@ -765,7 +765,7 @@ function renderCampSummary(summary) {
   }
   tbody.innerHTML = recs.map((r) => `
     <tr>
-      <td><strong style="color:#FFFFFF;">${escHtml(r.patientName || "Walk-in Patient")}</strong></td>
+      <td><strong class="table-patient-name">${escHtml(r.patientName || "Walk-in Patient")}</strong></td>
       <td>${escHtml(r.patientId)}</td>
       <td>${escHtml(r.phcLocation || "--")}</td>
       <td>${escHtml(r.qualityStatus)}</td>

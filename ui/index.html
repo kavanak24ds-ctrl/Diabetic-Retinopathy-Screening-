@@ -95,7 +95,7 @@
                 <stop offset="100%" stop-color="#B91C1C"/>
               </radialGradient>
             </defs>
-            <circle cx="105" cy="105" r="82" fill="url(#retinaGrad)" stroke="#38BDF8" stroke-width="4"/>
+            <circle cx="105" cy="105" r="82" fill="url(#retinaGrad)" stroke="#0284C7" stroke-width="4"/>
             <circle cx="72" cy="102" r="15" fill="#FEF08A" opacity="0.92"/>
             <path d="M72,102 Q105,65 152,72 M72,102 Q112,138 158,132 M72,102 Q92,50 115,34 M72,102 Q90,152 118,174"
                   stroke="#7F1D1D" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.72"/>
@@ -200,7 +200,7 @@
                  ondragleave="handleDropzoneDragLeave(event)"
                  ondrop="handleDropzoneDrop(event)">
               <div style="font-size:1.35rem; margin-bottom:4px;">📤</div>
-              <div id="uploadZoneTitle" style="font-weight:800; font-size:0.88rem; color:#FFFFFF;">Upload Retinal Fundus Image</div>
+              <div id="uploadZoneTitle" class="upload-zone-title">Upload Retinal Fundus Image</div>
               <div id="uploadZoneSub" style="font-size:0.76rem; color:var(--text-muted); margin-top:3px;">Click or drag &amp; drop PNG, JPG, BMP, TIFF</div>
             </div>
 
@@ -209,7 +209,7 @@
               <img id="uploadThumbImg" class="upload-thumb" alt="Uploaded fundus thumbnail" />
               <div style="min-width:0; flex:1;">
                 <div class="uploaded-pill">✓ Uploaded</div>
-                <div id="uploadedFileMeta" style="font-size:0.77rem; color:#E2E8F0; font-weight:600; margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></div>
+                <div id="uploadedFileMeta" class="upload-file-meta"></div>
               </div>
             </div>
 
@@ -249,7 +249,7 @@
             <div class="triage-banner">
               <div>
                 <h3 class="triage-title">⚠ Image Rejected by Quality Gate — Recapture Required</h3>
-                <p id="rejectReasonsText" style="margin:4px 0 6px; font-weight:600; color:#FDE68A;"></p>
+                <p id="rejectReasonsText" style="margin:4px 0 6px; font-weight:600; color:var(--text-warn);"></p>
                 <p id="rejectAdviceText" style="margin:0; color:var(--text-soft);"></p>
               </div>
             </div>
@@ -280,12 +280,12 @@
             <div class="triage-banner">
               <div>
                 <h3 class="triage-title" id="triageHeading">● Status</h3>
-                <div id="triageSubline" style="font-weight:700; font-size:0.90rem; color:#F8FAFC; margin-bottom:4px;"></div>
-                <div id="reviewFlagsText" style="font-size:0.82rem; color:#FDE68A;"></div>
+                <div id="triageSubline" class="triage-subline"></div>
+                <div id="reviewFlagsText" class="review-flags-text"></div>
               </div>
               <div style="text-align:right; min-width:115px;">
                 <div style="font-size:0.73rem; color:var(--text-soft); font-weight:700; letter-spacing:0.04em;">CONFIDENCE</div>
-                <div id="confBigText" style="font-size:1.75rem; font-weight:800; color:#FFFFFF;">--%</div>
+                <div id="confBigText" class="conf-big-text">--%</div>
               </div>
             </div>
 
@@ -339,9 +339,9 @@
                   </div>
                   <div class="conf-bars" id="confBarsContainer"></div>
                 </div>
-                <div class="sub-card" style="background:rgba(4,13,38,0.82); margin-top:8px;">
-                  <div style="font-size:0.75rem; font-weight:800; color:#7DD3FC; text-transform:uppercase;">Referral Urgency</div>
-                  <div id="inlineUrgencyText" style="font-size:0.90rem; font-weight:800; color:#FFFFFF; margin:4px 0;"></div>
+                <div class="urgency-box">
+                  <div class="urgency-kicker">Referral Urgency</div>
+                  <div id="inlineUrgencyText" class="urgency-title"></div>
                   <div id="inlineGuidanceText" style="font-size:0.79rem; color:var(--text-soft);"></div>
                 </div>
               </div>
@@ -356,15 +356,15 @@
                   <button class="btn btn-secondary btn-sm" onclick="refreshNearbyOphthalmologists(true, true)">Search Live OSM</button>
                 </div>
               </div>
-              <div id="selectedOphBanner" style="font-size:0.80rem; color:#6EE7B7; font-weight:700; margin-bottom:6px;"></div>
+              <div id="selectedOphBanner" class="selected-oph-banner"></div>
               <div class="oph-grid" id="screeningOphGrid"></div>
             </div>
 
             <!-- Multilingual Voice Guidance -->
             <div class="voice-box">
               <div style="flex:1; min-width:220px;">
-                <div style="font-size:0.77rem; font-weight:700; color:#7DD3FC; text-transform:uppercase;">Voice &amp; Referral Guidance</div>
-                <div id="localizedAdviceText" style="font-size:0.90rem; font-weight:600; color:#FFFFFF; margin-top:3px;"></div>
+                <div class="urgency-kicker">Voice &amp; Referral Guidance</div>
+                <div id="localizedAdviceText" class="advice-text"></div>
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
                 <select id="langSelect" style="width:auto;" onchange="changeLanguage(this.value)">
@@ -395,7 +395,7 @@
                 <button class="btn btn-primary" onclick="generatePdfReport()">Generate 1-Page PDF</button>
               </div>
             </div>
-            <div id="actionStatusText" style="margin-top:8px; font-size:0.84rem; font-weight:700; color:#6EE7B7;"></div>
+            <div id="actionStatusText" class="action-status-text"></div>
           </div>
         </section>
       </div>
@@ -453,9 +453,9 @@
 
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-num" id="kpiTotal">0</div><div class="kpi-lbl">Patients Screened</div></div>
-        <div class="kpi-card"><div class="kpi-num" id="kpiReferable" style="color:#FB7185;">0</div><div class="kpi-lbl">Referable DR</div></div>
-        <div class="kpi-card"><div class="kpi-num" id="kpiReview" style="color:#FBBF24;">0</div><div class="kpi-lbl">Needs Review</div></div>
-        <div class="kpi-card"><div class="kpi-num" id="kpiNotRef" style="color:#34D399;">0</div><div class="kpi-lbl">Not Referable</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiReferable" style="color:#BE123C;">0</div><div class="kpi-lbl">Referable DR</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiReview" style="color:#B45309;">0</div><div class="kpi-lbl">Needs Review</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiNotRef" style="color:#047857;">0</div><div class="kpi-lbl">Not Referable</div></div>
       </div>
 
       <div class="camp-split">
