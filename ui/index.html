@@ -31,7 +31,7 @@
   <div class="app-shell">
     <!-- Top Glass Bar -->
     <header class="top-bar">
-      <div class="brand">
+      <div class="brand" onclick="goHome()" style="cursor:pointer;" title="Go to Home">
         <div class="brand-badge" id="brandIcon">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/>
@@ -45,13 +45,9 @@
       </div>
 
       <div class="top-controls">
-        <div class="state-pill" id="statePill">
-          <span id="stateIcon">●</span>
-          <span id="stateText">Ready • Calm Idle</span>
-        </div>
-
         <nav class="nav-tabs" aria-label="Workspace Views">
-          <button class="tab-btn active" id="tabScreenBtn" onclick="switchMainTab('screening')">Screening</button>
+          <button class="tab-btn active" id="tabHomeBtn" onclick="goHome()">Home</button>
+          <button class="tab-btn" id="tabScreenBtn" onclick="switchMainTab('screening')">Screening</button>
           <button class="tab-btn" id="tabSpecialistsBtn" onclick="switchMainTab('specialists')">Nearby Specialists</button>
           <button class="tab-btn" id="tabCampBtn" onclick="switchMainTab('camp')">Camp &amp; Benchmarks</button>
         </nav>
@@ -217,7 +213,7 @@
               <label style="font-size:0.78rem; font-weight:700; color:var(--text-muted);">Quick Demo Cases (Preloaded)</label>
               <div class="demo-grid">
                 <button class="demo-chip" onclick="runDemoCase('good')">✓ Normal (PASS)</button>
-                <button class="demo-chip" onclick="runDemoCase('borderline')">! Dim (Review)</button>
+                <button class="demo-chip" onclick="runDemoCase('borderline')">Dim (Review)</button>
                 <button class="demo-chip" onclick="runDemoCase('blurry')">✕ Blurry (Reject)</button>
                 <button class="demo-chip" onclick="runDemoCase('dark')">✕ Dark (Reject)</button>
                 <button class="demo-chip" style="grid-column:span 2;" onclick="runDemoCase('lesions')">★ Sample With Lesions (Referable DR)</button>

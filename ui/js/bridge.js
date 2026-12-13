@@ -80,12 +80,28 @@ function showToast(msg, icon = "✓") {
   toastTimer = setTimeout(() => banner.classList.add("hidden"), 4000);
 }
 
+function goHome() {
+  document.body.classList.add("on-welcome");
+  document.getElementById("welcomeView").classList.remove("hidden");
+  document.getElementById("screeningView").classList.add("hidden");
+  document.getElementById("specialistsView").classList.add("hidden");
+  document.getElementById("campView").classList.add("hidden");
+  const homeBtn = document.getElementById("tabHomeBtn");
+  if (homeBtn) homeBtn.classList.add("active");
+  document.getElementById("tabScreenBtn").classList.remove("active");
+  document.getElementById("tabSpecialistsBtn").classList.remove("active");
+  document.getElementById("tabCampBtn").classList.remove("active");
+  setAppState("idle", "●", "Ready");
+}
+
 function enterScreening() {
   document.body.classList.remove("on-welcome");
   document.getElementById("welcomeView").classList.add("hidden");
   document.getElementById("specialistsView").classList.add("hidden");
   document.getElementById("campView").classList.add("hidden");
   document.getElementById("screeningView").classList.remove("hidden");
+  const homeBtn = document.getElementById("tabHomeBtn");
+  if (homeBtn) homeBtn.classList.remove("active");
   document.getElementById("tabScreenBtn").classList.add("active");
   document.getElementById("tabSpecialistsBtn").classList.remove("active");
   document.getElementById("tabCampBtn").classList.remove("active");
@@ -100,6 +116,8 @@ function switchMainTab(tab) {
   const isSpec = tab === "specialists";
   const isCamp = tab === "camp";
 
+  const homeBtn = document.getElementById("tabHomeBtn");
+  if (homeBtn) homeBtn.classList.remove("active");
   document.getElementById("tabScreenBtn").classList.toggle("active", isScreen);
   document.getElementById("tabSpecialistsBtn").classList.toggle("active", isSpec);
   document.getElementById("tabCampBtn").classList.toggle("active", isCamp);
@@ -118,8 +136,10 @@ function toggleReduceMotion(isReduced) {
 
 function setAppState(stateName, iconChar, textLabel) {
   document.body.setAttribute("data-state", stateName);
-  document.getElementById("stateIcon").textContent = iconChar;
-  document.getElementById("stateText").textContent = textLabel;
+  const iconEl = document.getElementById("stateIcon");
+  const textEl = document.getElementById("stateText");
+  if (iconEl) iconEl.textContent = iconChar;
+  if (textEl) textEl.textContent = textLabel;
   document.getElementById("scanSweepEl").classList.toggle("hidden", stateName !== "analyzing");
 }
 
@@ -486,13 +506,13 @@ function handleBackendPayload(data) {
     const colorMap = {
       green: { icon: "✓", text: "Not Referable" },
       amber: { icon: "⚠", text: "Needs Ophthalmologist Review" },
-      red:   { icon: "!", text: "Referable DR" }
+      red:   { icon: "", text: "Referable DR" }
     };
     const st = colorMap[data.colorState] || colorMap.amber;
-    setAppState(data.colorState, st.icon, isUpload ? `${st.text} • Uploaded` : st.text);
+    setAppState(data.colorState, st.icon || "●", isUpload ? `${st.text} • Uploaded` : st.text);
     setActiveStep(4);
 
-    document.getElementById("triageHeading").textContent = `${st.icon} ${data.triageLabel}`;
+    document.getElementById("triageHeading").textContent = st.icon ? `${st.icon} ${data.triageLabel}` : data.triageLabel;
     document.getElementById("triageSubline").textContent =
       `Predicted Grade: ${data.gradeIndex} (${data.gradeName})  •  Model: ${data.modelName}`;
     document.getElementById("confBigText").textContent = `${Math.round((data.confidence || 0) * 100)}%`;
