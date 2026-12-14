@@ -1,7 +1,5 @@
 /* =========================================================================
    Dual-Mode Bridge: Works in BOTH MATLAB uihtml AND Local Browser Web App
-   Includes Patient Name, Upload Confirmation, Nearby Ophthalmologists,
-   and APTOS/IDRiD Model Benchmark Display.
    ========================================================================= */
 
 let matlabComponent = null;
@@ -9,9 +7,13 @@ let currentState = null;
 let activeOverlayMode = "gradcam";
 let activeLang = "en";
 let phcPresets = [];
-let userGpsCoords = null; // { lat, lon }
+let userGpsCoords = null;
 let selectedOphthalmologist = "";
 let lastSpecialistsData = null;
+let registrationVerified = false;
+let maxUploadImages = 5;
+let batchResults = [];
+let activeBatchIndex = 0;
 let toastTimer = null;
 
 function escHtml(str) {
@@ -22,7 +24,6 @@ function escHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-// Called automatically by MATLAB uihtml when mounted
 function setup(htmlComponent) {
   matlabComponent = htmlComponent;
   htmlComponent.addEventListener("DataChanged", function () {
@@ -41,7 +42,7 @@ async function sendToBackend(action, payload) {
       payload: payload || {},
       nonce: Date.now()
     };
-    return;
+    return null;
   }
 
   try {
@@ -50,12 +51,18 @@ async function sendToBackend(action, payload) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload || {})
     });
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
     const data = await resp.json();
+    if (!resp.ok) {
+      showToast(data.error || ("Request failed (HTTP " + resp.status + ")"), "⚠");
+      setAppState("amber", "⚠", "Validation / Input Error");
+      return null;
+    }
     handleBackendPayload(data);
+    return data;
   } catch (err) {
     console.error("Backend error:", err);
     setAppState("amber", "⚠", "Backend Error — Check Server");
+    return null;
   }
 }
 
@@ -68,7 +75,7 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 // =========================================================================
-// UI Navigation, Toast & State
+// Navigation, Toast & State
 // =========================================================================
 
 function showToast(msg, icon = "✓") {
@@ -77,61 +84,47 @@ function showToast(msg, icon = "✓") {
   document.getElementById("toastText").textContent = msg;
   banner.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => banner.classList.add("hidden"), 4000);
+  toastTimer = setTimeout(() => banner.classList.add("hidden"), 4500);
+}
+
+function _setActiveNavTab(activeId) {
+  ["tabHomeBtn", "tabScreenBtn", "tabSpecialistsBtn", "tabCampBtn"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("active", id === activeId);
+  });
 }
 
 function goHome() {
   document.body.classList.add("on-welcome");
   document.getElementById("welcomeView").classList.remove("hidden");
-  document.getElementById("screeningView").classList.add("hidden");
-  document.getElementById("specialistsView").classList.add("hidden");
-  document.getElementById("campView").classList.add("hidden");
-  const homeBtn = document.getElementById("tabHomeBtn");
-  if (homeBtn) homeBtn.classList.add("active");
-  document.getElementById("tabScreenBtn").classList.remove("active");
-  document.getElementById("tabSpecialistsBtn").classList.remove("active");
-  document.getElementById("tabCampBtn").classList.remove("active");
+  ["screeningView", "specialistsView", "campView"].forEach((id) => {
+    document.getElementById(id).classList.add("hidden");
+  });
+  _setActiveNavTab("tabHomeBtn");
   setAppState("idle", "●", "Ready");
 }
 
 function enterScreening() {
-  document.body.classList.remove("on-welcome");
-  document.getElementById("welcomeView").classList.add("hidden");
-  document.getElementById("specialistsView").classList.add("hidden");
-  document.getElementById("campView").classList.add("hidden");
-  document.getElementById("screeningView").classList.remove("hidden");
-  const homeBtn = document.getElementById("tabHomeBtn");
-  if (homeBtn) homeBtn.classList.remove("active");
-  document.getElementById("tabScreenBtn").classList.add("active");
-  document.getElementById("tabSpecialistsBtn").classList.remove("active");
-  document.getElementById("tabCampBtn").classList.remove("active");
-  setAppState("idle", "●", "Ready • Upload or Select Demo");
+  switchMainTab("screening");
 }
 
 function switchMainTab(tab) {
   document.body.classList.remove("on-welcome");
   document.getElementById("welcomeView").classList.add("hidden");
 
-  const isScreen = tab === "screening";
-  const isSpec = tab === "specialists";
-  const isCamp = tab === "camp";
+  const map = {
+    screening: { view: "screeningView", btn: "tabScreenBtn" },
+    specialists: { view: "specialistsView", btn: "tabSpecialistsBtn" },
+    camp: { view: "campView", btn: "tabCampBtn" }
+  };
+  const chosen = map[tab] || map.screening;
+  Object.values(map).forEach((m) => {
+    document.getElementById(m.view).classList.toggle("hidden", m.view !== chosen.view);
+  });
+  _setActiveNavTab(chosen.btn);
 
-  const homeBtn = document.getElementById("tabHomeBtn");
-  if (homeBtn) homeBtn.classList.remove("active");
-  document.getElementById("tabScreenBtn").classList.toggle("active", isScreen);
-  document.getElementById("tabSpecialistsBtn").classList.toggle("active", isSpec);
-  document.getElementById("tabCampBtn").classList.toggle("active", isCamp);
-
-  document.getElementById("screeningView").classList.toggle("hidden", !isScreen);
-  document.getElementById("specialistsView").classList.toggle("hidden", !isSpec);
-  document.getElementById("campView").classList.toggle("hidden", !isCamp);
-
-  if (isCamp) refreshCampSummary();
-  if (isSpec) searchSpecialistsTab(false);
-}
-
-function toggleReduceMotion(isReduced) {
-  document.body.classList.toggle("reduce-motion", Boolean(isReduced));
+  if (tab === "camp") refreshCampSummary();
+  if (tab === "specialists") searchSpecialistsTab(false);
 }
 
 function setAppState(stateName, iconChar, textLabel) {
@@ -154,6 +147,133 @@ function setActiveStep(stepNum) {
 }
 
 // =========================================================================
+// Mandatory Patient Name & Manual Age Validation
+// =========================================================================
+
+function _clearFieldError(msgElId, inputElId) {
+  const msgEl = document.getElementById(msgElId);
+  const inpEl = document.getElementById(inputElId);
+  if (msgEl) {
+    msgEl.textContent = "";
+    msgEl.classList.add("hidden");
+  }
+  if (inpEl) inpEl.classList.remove("input-invalid");
+}
+
+function _setFieldError(msgElId, inputElId, msg) {
+  const msgEl = document.getElementById(msgElId);
+  const inpEl = document.getElementById(inputElId);
+  if (msgEl) {
+    msgEl.textContent = msg;
+    msgEl.classList.remove("hidden");
+  }
+  if (inpEl) inpEl.classList.add("input-invalid");
+}
+
+function onPatientFieldInput() {
+  _clearFieldError("nameValidationMsg", "patientNameInput");
+  _clearFieldError("ageValidationMsg", "ageInput");
+  _clearFieldError("ageValidationMsg", "dmInput");
+  if (registrationVerified) {
+    const nameVal = (document.getElementById("patientNameInput").value || "").trim();
+    const ageRaw = (document.getElementById("ageInput").value || "").trim();
+    const ageOk = /^\d+$/.test(ageRaw) && Number(ageRaw) >= 1 && Number(ageRaw) <= 120;
+    if (!nameVal || !ageOk) {
+      setRegistrationLock(false);
+    }
+  }
+}
+
+function setRegistrationLock(unlocked) {
+  registrationVerified = Boolean(unlocked);
+  document.getElementById("phcDockCard").classList.toggle("dock-locked", !registrationVerified);
+  document.getElementById("captureDockCard").classList.toggle("dock-locked", !registrationVerified);
+  document.getElementById("captureLockBanner").classList.toggle("hidden", registrationVerified);
+  document.getElementById("regDoneBadge").classList.toggle("hidden", !registrationVerified);
+  document.getElementById("regStatusTag").textContent = registrationVerified ? "Verified ✓" : "Mandatory";
+}
+
+function validatePatientRegistration(showFeedback = true) {
+  _clearFieldError("nameValidationMsg", "patientNameInput");
+  _clearFieldError("ageValidationMsg", "ageInput");
+
+  const nameVal = (document.getElementById("patientNameInput").value || "").trim();
+  if (!nameVal) {
+    if (showFeedback) {
+      _setFieldError("nameValidationMsg", "patientNameInput", "Please enter the patient's name to continue.");
+      document.getElementById("patientNameInput").focus();
+      showToast("Please enter the patient's name to continue.", "⚠");
+    }
+    setRegistrationLock(false);
+    return false;
+  }
+
+  const ageRaw = (document.getElementById("ageInput").value || "").trim();
+  if (!ageRaw) {
+    if (showFeedback) {
+      _setFieldError("ageValidationMsg", "ageInput", "Please enter the patient's age manually (1–120 years).");
+      document.getElementById("ageInput").focus();
+      showToast("Please enter a valid patient age.", "⚠");
+    }
+    setRegistrationLock(false);
+    return false;
+  }
+
+  if (!/^-?\d+(\.\d+)?$/.test(ageRaw)) {
+    if (showFeedback) {
+      _setFieldError("ageValidationMsg", "ageInput", "Invalid age. Please enter a valid numerical age (1–120).");
+      document.getElementById("ageInput").focus();
+    }
+    setRegistrationLock(false);
+    return false;
+  }
+
+  const ageNum = Number(ageRaw);
+  if (ageNum < 0) {
+    if (showFeedback) {
+      _setFieldError("ageValidationMsg", "ageInput", "Age cannot be negative. Please enter a valid numerical age (1–120).");
+      document.getElementById("ageInput").focus();
+      showToast("Age cannot be negative.", "⚠");
+    }
+    setRegistrationLock(false);
+    return false;
+  }
+
+  if (!Number.isInteger(ageNum) || ageNum < 1 || ageNum > 120) {
+    if (showFeedback) {
+      _setFieldError("ageValidationMsg", "ageInput", "Please enter a valid whole-number age between 1 and 120 years.");
+      document.getElementById("ageInput").focus();
+    }
+    setRegistrationLock(false);
+    return false;
+  }
+
+  const dmRaw = (document.getElementById("dmInput").value || "").trim();
+  if (dmRaw) {
+    if (!/^-?\d+(\.\d+)?$/.test(dmRaw) || Number(dmRaw) < 0 || Number(dmRaw) > 90) {
+      if (showFeedback) {
+        _setFieldError("ageValidationMsg", "dmInput", "Diabetes duration must be a non-negative number (0–90 years).");
+        document.getElementById("dmInput").focus();
+      }
+      setRegistrationLock(false);
+      return false;
+    }
+  }
+
+  setRegistrationLock(true);
+  return true;
+}
+
+function proceedFromPatientStep() {
+  if (!validatePatientRegistration(true)) {
+    setActiveStep(1);
+    return;
+  }
+  setActiveStep(2);
+  showToast("Patient details verified. You may now upload fundus image(s).", "✓");
+}
+
+// =========================================================================
 // Patient Meta, PHC Location & GPS
 // =========================================================================
 
@@ -167,14 +287,14 @@ function getSelectedPhcText() {
 function getPatientMeta() {
   const customPhc = (document.getElementById("phcCustomInput").value || "").trim();
   const selPhc = document.getElementById("phcSelect").value || "phc_yelahanka";
+  const dmRaw = (document.getElementById("dmInput").value || "").trim();
   const meta = {
-    patientName: (document.getElementById("patientNameInput").value || "").trim() || "Walk-in Patient",
+    patientName: (document.getElementById("patientNameInput").value || "").trim(),
     patientId: (document.getElementById("patientIdInput").value || "").trim() || "PHC-2026-001",
-    age: Number(document.getElementById("ageInput").value || 0),
-    diabetesYears: Number(document.getElementById("dmInput").value || 0),
+    age: Number((document.getElementById("ageInput").value || "").trim()),
+    diabetesYears: dmRaw ? Math.max(0, Number(dmRaw)) : 0,
     phcId: customPhc ? "" : selPhc,
     phcLocation: getSelectedPhcText(),
-    backbone: document.getElementById("backboneSelect").value,
     language: activeLang
   };
   if (userGpsCoords) {
@@ -263,13 +383,17 @@ function searchSpecialistsTab(allowLive = true) {
 }
 
 // =========================================================================
-// Fundus Upload (Click + Drag & Drop + Explicit "Uploaded" Status)
+// Fundus Upload (Single + Multi-Image up to 5, Gated by Registration)
 // =========================================================================
 
 function triggerUpload() {
+  if (!validatePatientRegistration(true)) {
+    setActiveStep(1);
+    return;
+  }
   if (matlabComponent) {
-    setAppState("analyzing", "◌", "Analyzing • Running Quality & AI...");
-    setActiveStep(2);
+    setAppState("analyzing", "◌", "Analyzing • Running Quality & Screening...");
+    setActiveStep(3);
     const meta = getPatientMeta();
     meta.uploadSource = "upload";
     sendToBackend("upload_and_screen", meta);
@@ -291,53 +415,136 @@ function handleDropzoneDragLeave(evt) {
 function handleDropzoneDrop(evt) {
   evt.preventDefault();
   document.getElementById("uploadDropzone").classList.remove("drag-over");
-  const file = evt.dataTransfer && evt.dataTransfer.files && evt.dataTransfer.files[0];
-  if (file) processUploadedFile(file);
+  if (!validatePatientRegistration(true)) {
+    setActiveStep(1);
+    return;
+  }
+  const files = Array.from((evt.dataTransfer && evt.dataTransfer.files) || []);
+  if (files.length > 0) processUploadedFiles(files);
 }
 
 function handleBrowserFileUpload(evt) {
-  const file = evt.target.files && evt.target.files[0];
-  if (!file) return;
-  processUploadedFile(file);
+  const files = Array.from((evt.target.files) || []);
   evt.target.value = "";
+  if (files.length === 0) return;
+  if (!validatePatientRegistration(true)) {
+    setActiveStep(1);
+    return;
+  }
+  processUploadedFiles(files);
 }
 
-function processUploadedFile(file) {
-  const sizeKb = Math.max(1, Math.round(file.size / 1024));
+function _readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function processUploadedFiles(rawFiles) {
+  let files = rawFiles;
+  if (files.length > maxUploadImages) {
+    showToast(`Maximum ${maxUploadImages} images can be uploaded at one time. Processing first ${maxUploadImages}.`, "⚠");
+    files = files.slice(0, maxUploadImages);
+  }
+
   const dropzone = document.getElementById("uploadDropzone");
   dropzone.classList.add("is-uploaded");
-  document.getElementById("uploadZoneTitle").textContent = "✓ Fundus Image Uploaded";
-  document.getElementById("uploadZoneSub").textContent = `${file.name} (${sizeKb} KB) — Click to replace`;
+  const totalSizeKb = Math.max(1, Math.round(files.reduce((s, f) => s + f.size, 0) / 1024));
+  const labelTitle = files.length > 1 ? `✓ ${files.length} Fundus Images Uploaded` : "✓ Fundus Image Uploaded";
+  const labelDesc = files.length > 1
+    ? `${files.map((f) => f.name).join(", ")} (${totalSizeKb} KB total)`
+    : `${files[0].name} (${totalSizeKb} KB)`;
+
+  document.getElementById("uploadZoneTitle").textContent = labelTitle;
+  document.getElementById("uploadZoneSub").textContent = `${labelDesc} — Click to replace`;
   document.getElementById("step1Label").textContent = "Uploaded ✓";
+  document.getElementById("uploadedPillText").textContent = files.length > 1 ? `✓ ${files.length} Uploaded` : "✓ Uploaded";
 
-  showToast(`Uploaded: ${file.name} (${sizeKb} KB)`, "✓");
-  setAppState("analyzing", "✓", `Uploaded (${file.name}) • Analyzing...`);
-  setActiveStep(2);
+  showToast(`Uploaded: ${labelDesc}`, "✓");
+  setAppState("analyzing", "✓", `Uploaded (${files.length}) • Screening...`);
+  setActiveStep(3);
 
-  const reader = new FileReader();
-  reader.onload = () => {
-    document.getElementById("uploadThumbImg").src = reader.result;
-    document.getElementById("uploadedFileMeta").textContent = `${file.name} (${sizeKb} KB)`;
-    document.getElementById("uploadConfirmBox").classList.remove("hidden");
+  batchResults = [];
+  activeBatchIndex = 0;
 
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const dataUri = await _readFileAsDataUrl(f);
+    if (i === 0) {
+      document.getElementById("uploadThumbImg").src = dataUri;
+      document.getElementById("uploadedFileMeta").textContent = labelDesc;
+      document.getElementById("uploadConfirmBox").classList.remove("hidden");
+    }
     const meta = getPatientMeta();
-    meta.imageDataUri = reader.result;
-    meta.filename = file.name;
+    meta.imageDataUri = dataUri;
+    meta.filename = f.name;
     meta.uploadSource = "upload";
-    sendToBackend("upload_and_screen", meta);
-  };
-  reader.readAsDataURL(file);
+
+    const resp = await fetch("/api/upload_and_screen", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(meta)
+    });
+    const resData = await resp.json();
+    if (!resp.ok) {
+      showToast(resData.error || "Screening failed", "⚠");
+      setAppState("amber", "⚠", "Validation Error");
+      return;
+    }
+    batchResults.push(resData);
+  }
+
+  renderBatchBar();
+  if (batchResults.length > 0) {
+    selectBatchItem(0);
+  }
+}
+
+function renderBatchBar() {
+  const bar = document.getElementById("batchQueueBar");
+  if (batchResults.length <= 1) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  const pills = batchResults.map((r, idx) => {
+    const tag = r.isGradable ? `${r.gradeName} (${Math.round((r.confidence || 0) * 100)}%)` : "Recapture";
+    const fname = escHtml(r.filename || `Image ${idx + 1}`);
+    return `<button class="batch-pill ${idx === activeBatchIndex ? "active" : ""}" onclick="selectBatchItem(${idx})">
+      ${idx + 1}. ${fname} — ${escHtml(tag)}
+    </button>`;
+  }).join("");
+  bar.innerHTML = `<strong style="font-size:0.79rem; color:var(--text-main);">Batch (${batchResults.length}/${maxUploadImages}):</strong> ${pills}`;
+}
+
+function selectBatchItem(idx) {
+  if (idx < 0 || idx >= batchResults.length) return;
+  activeBatchIndex = idx;
+  renderBatchBar();
+  handleBackendPayload(batchResults[idx]);
 }
 
 function runDemoCase(caseKey) {
+  if (!validatePatientRegistration(true)) {
+    setActiveStep(1);
+    return;
+  }
+  batchResults = [];
+  activeBatchIndex = 0;
+  renderBatchBar();
+
   document.getElementById("uploadDropzone").classList.remove("is-uploaded");
-  document.getElementById("uploadZoneTitle").textContent = "Upload Retinal Fundus Image";
-  document.getElementById("uploadZoneSub").textContent = "Click or drag & drop PNG, JPG, BMP, TIFF";
+  document.getElementById("uploadZoneTitle").textContent = "Upload Retinal Fundus Image(s)";
+  document.getElementById("uploadZoneSub").textContent = `Click or drag & drop up to ${maxUploadImages} images at once (PNG, JPG, BMP, TIFF)`;
   document.getElementById("uploadConfirmBox").classList.add("hidden");
   document.getElementById("step1Label").textContent = "Demo Loaded";
 
   setAppState("analyzing", "◌", "Analyzing • Processing Demo Case...");
-  setActiveStep(2);
+  setActiveStep(3);
   const meta = getPatientMeta();
   meta.demoCase = caseKey;
   meta.uploadSource = "demo";
@@ -394,6 +601,7 @@ function playVoiceClip() {
 
 function saveCurrentToCamp() {
   sendToBackend("save_camp_record", {
+    sessionId: currentState ? (currentState.sessionId || "") : "",
     clinicianStatus: document.getElementById("clinicianDecision").value,
     clinicianComment: document.getElementById("clinicianComment").value,
     recommendedOphthalmologist: selectedOphthalmologist
@@ -403,6 +611,7 @@ function saveCurrentToCamp() {
 function generatePdfReport() {
   setActiveStep(5);
   sendToBackend("generate_pdf", {
+    sessionId: currentState ? (currentState.sessionId || "") : "",
     overlayMode: activeOverlayMode,
     clinicianStatus: document.getElementById("clinicianDecision").value,
     clinicianComment: document.getElementById("clinicianComment").value,
@@ -430,13 +639,13 @@ function setOverlayMode(mode) {
 
   if (mode === "gradcam") {
     heatEl.src = currentState.gradcamLayerUri || "";
-    titleEl.textContent = currentState.gradcamLabel || "Grad-CAM Attention Overlay";
+    titleEl.textContent = "AI Attention Heatmap";
   } else if (mode === "lime") {
     heatEl.src = currentState.limeLayerUri || "";
-    titleEl.textContent = currentState.limeLabel || "LIME Regional Contribution";
+    titleEl.textContent = "Region Importance Map";
   } else {
     heatEl.src = currentState.lesionLayerUri || "";
-    titleEl.textContent = "Candidate Lesions (Yellow=EX, Red=HE, Cyan=MA)";
+    titleEl.textContent = "Possible Lesion Highlights (Yellow=EX, Red=HE, Cyan=MA)";
   }
 }
 
@@ -450,17 +659,18 @@ function updateOverlayOpacity(val) {
 // =========================================================================
 
 function handleBackendPayload(data) {
+  if (!data) return;
   if (data.kind === "cancelled") {
     setAppState("idle", "●", "Ready • Upload Cancelled");
-    setActiveStep(1);
+    setActiveStep(2);
     return;
   }
 
+  if (typeof data.maxUploadImages === "number") {
+    maxUploadImages = data.maxUploadImages;
+  }
   if (data.phcPresets && Array.isArray(data.phcPresets)) {
     populatePhcSelects(data.phcPresets);
-  }
-  if (data.modelMetrics) {
-    renderModelBenchmarks(data.modelMetrics);
   }
 
   if (data.kind === "screening_result") {
@@ -470,8 +680,9 @@ function handleBackendPayload(data) {
 
     const isUpload = data.uploadSource === "upload";
     const metaHtml = `
-      <span>Patient: <strong>${escHtml(data.patientName || "Walk-in Patient")}</strong></span>
+      <span>Patient: <strong>${escHtml(data.patientName || "")}</strong></span>
       <span>ID: <strong>${escHtml(data.patientId || "--")}</strong></span>
+      <span>Age: <strong>${escHtml(data.age || "--")} yrs</strong></span>
       <span>PHC: <strong>${escHtml(data.phcLocation || "--")}</strong></span>
     `;
 
@@ -484,7 +695,7 @@ function handleBackendPayload(data) {
       if (isUpload && data.filename) rBadge.textContent = `✓ Uploaded: ${data.filename}`;
 
       setAppState("amber", "⚠", "Rejected • Recapture Needed");
-      setActiveStep(2);
+      setActiveStep(3);
 
       document.getElementById("rejectReasonsText").textContent = (data.qualityReasons || []).join(" ");
       document.getElementById("rejectAdviceText").textContent = data.recaptureAdvice || "";
@@ -514,9 +725,9 @@ function handleBackendPayload(data) {
 
     document.getElementById("triageHeading").textContent = st.icon ? `${st.icon} ${data.triageLabel}` : data.triageLabel;
     document.getElementById("triageSubline").textContent =
-      `Predicted Grade: ${data.gradeIndex} (${data.gradeName})  •  Model: ${data.modelName}`;
-    document.getElementById("confBigText").textContent = `${Math.round((data.confidence || 0) * 100)}%`;
-    document.getElementById("modelOriginTag").textContent = data.isTrainedModel ? "Trained APTOS CNN" : "Demo Mode";
+      `Predicted DR Grade: Grade ${data.gradeIndex} (${data.gradeName})`;
+    document.getElementById("confBigText").textContent = `${((data.confidence || 0) * 100).toFixed(1)}%`;
+    document.getElementById("modelOriginTag").textContent = data.lowConfidence ? "Low Confidence" : "Screening Complete";
     document.getElementById("qualityBadgeTag").textContent = `Quality ${data.qualityStatus || "PASS"}`;
 
     const flags = data.reviewReasons || [];
@@ -528,7 +739,7 @@ function handleBackendPayload(data) {
     setOverlayMode(activeOverlayMode);
 
     renderQualityLesionPills(data.qualityMetrics || {}, data.lesionCounts || {});
-    renderConfidenceBars(data.probabilities || [0,0,0,0,0], data.gradeIndex);
+    renderFiveStageConfidence(data.probabilities || [0,0,0,0,0], data.gradeIndex, Boolean(data.lowConfidence));
 
     const lang = document.getElementById("langSelect").value;
     if (data.adviceByLang) {
@@ -590,8 +801,7 @@ function handleBackendPayload(data) {
 function populatePhcSelects(presets) {
   if (phcPresets.length > 0) return;
   phcPresets = presets;
-  const ids = ["phcSelect", "specPhcSelect"];
-  ids.forEach((id) => {
+  ["phcSelect", "specPhcSelect"].forEach((id) => {
     const sel = document.getElementById(id);
     if (!sel) return;
     sel.innerHTML = presets.map((p) =>
@@ -603,12 +813,11 @@ function populatePhcSelects(presets) {
 function renderQualityLesionPills(qm, lc) {
   const box = document.getElementById("qualityLesionPills");
   const pills = [];
-  if (typeof qm.fovAreaRatio === "number") pills.push(`FOV ${(qm.fovAreaRatio * 100).toFixed(0)}%`);
+  if (typeof qm.fovAreaRatio === "number") pills.push(`Retinal Coverage ${(qm.fovAreaRatio * 100).toFixed(0)}%`);
   if (typeof qm.meanLum === "number") pills.push(`Brightness ${qm.meanLum.toFixed(2)}`);
-  if (typeof qm.lapVar === "number") pills.push(`Focus ${qm.lapVar.toExponential(1)}`);
-  if (typeof lc.exudateClusters === "number") pills.push(`EX: ${lc.exudateClusters}`);
-  if (typeof lc.haemorrhageClusters === "number") pills.push(`HE: ${lc.haemorrhageClusters}`);
-  if (typeof lc.maCandidates === "number") pills.push(`MA: ${lc.maCandidates}`);
+  if (typeof lc.exudateClusters === "number") pills.push(`Exudates: ${lc.exudateClusters}`);
+  if (typeof lc.haemorrhageClusters === "number") pills.push(`Haemorrhages: ${lc.haemorrhageClusters}`);
+  if (typeof lc.maCandidates === "number") pills.push(`Microaneurysms: ${lc.maCandidates}`);
   box.innerHTML = pills.map((p) => `<span class="metric-pill">${escHtml(p)}</span>`).join("");
 }
 
@@ -624,7 +833,6 @@ function renderOphthalmologists(ophData, containerId, originTagId) {
     return;
   }
 
-  // Default selected ophthalmologist to closest match if none picked yet
   if (!selectedOphthalmologist && list[0]) {
     selectedOphthalmologist = `${list[0].doctorName} — ${list[0].hospitalName} (${list[0].distanceKm} km)`;
   }
@@ -676,83 +884,63 @@ function chooseOphthalmologist(labelStr) {
   }
 }
 
-function renderConfidenceBars(probs, activeGrade) {
-  const labels = [
+function renderFiveStageConfidence(probs, activeGrade, lowConfidence) {
+  const stageNames = [
+    "1. No DR",
+    "2. Mild DR",
+    "3. Moderate DR",
+    "4. Severe DR",
+    "5. Proliferative DR"
+  ];
+  const fullLabels = [
     "Grade 0 — No DR",
     "Grade 1 — Mild DR",
     "Grade 2 — Moderate DR",
     "Grade 3 — Severe DR",
     "Grade 4 — Proliferative DR"
   ];
-  const descriptions = [
-    "No apparent diabetic retinopathy detected. Routine annual screening advised.",
-    "Early mild microaneurysm signs. Monitor glycemic control and review if flagged.",
-    "Moderate non-proliferative DR (Referable). Ophthalmologist evaluation within 2 weeks.",
-    "Severe non-proliferative DR (Referable). Priority retina specialist referral required.",
-    "Proliferative DR (Referable). Urgent vitreo-retinal specialist consultation required."
-  ];
   const idx = Math.max(0, Math.min(4, Number(activeGrade || 0)));
-  const pct = Math.round((Number(probs[idx] || 0)) * 1000) / 10;
+  const predPct = (Number(probs[idx] || 0)) * 100;
+
+  const lowConfHtml = (lowConfidence || predPct < 65)
+    ? `<div class="low-conf-alert">Low prediction confidence (${predPct.toFixed(1)}%) — further clinical evaluation by an ophthalmologist is required.</div>`
+    : "";
+
+  const rowsHtml = stageNames.map((nm, i) => {
+    const p = (Number(probs[i] || 0)) * 100;
+    const isAct = i === idx;
+    return `
+      <div class="stage-row ${isAct ? "is-active" : ""}">
+        <span>${escHtml(nm)}</span>
+        <div class="bar-track" style="height:9px;">
+          <div class="bar-fill" style="width:${Math.max(1, p).toFixed(1)}%; ${isAct ? "background:var(--state-accent);" : "opacity:0.45;"}"></div>
+        </div>
+        <span style="text-align:right;">${p.toFixed(1)}%</span>
+      </div>
+    `;
+  }).join("");
 
   const box = document.getElementById("confBarsContainer");
   box.innerHTML = `
     <div class="single-grade-card">
       <div class="single-grade-top">
-        <div class="single-grade-name">${escHtml(labels[idx])}</div>
-        <div class="single-grade-pct">${pct.toFixed(1)}%</div>
+        <div class="single-grade-name">${escHtml(fullLabels[idx])}</div>
+        <div class="single-grade-pct">${predPct.toFixed(1)}%</div>
       </div>
-      <div class="bar-track" style="height:14px;">
-        <div class="bar-fill" style="width:0%; background:var(--state-accent);"></div>
+      <div class="bar-track" style="height:12px;">
+        <div class="bar-fill" style="width:${Math.max(2, predPct).toFixed(1)}%; background:var(--state-accent);"></div>
       </div>
-      <div class="single-grade-desc">${escHtml(descriptions[idx])}</div>
+      ${lowConfHtml}
+      <div class="stage-list" aria-label="Confidence across all five DR stages">
+        ${rowsHtml}
+      </div>
     </div>
   `;
-  requestAnimationFrame(() => {
-    const fill = box.querySelector(".bar-fill");
-    if (fill) fill.style.width = `${Math.max(4, pct)}%`;
-  });
 }
 
-function renderModelBenchmarks(metrics) {
-  const tag = document.getElementById("benchStatusTag");
-  const body = document.getElementById("modelBenchmarksBody");
-  const modelTag = document.getElementById("modelStatusTag");
-  if (!tag || !body) return;
-
-  const models = metrics.models || {};
-  const keys = Object.keys(models);
-  if (keys.length === 0) {
-    tag.textContent = "Awaiting Training";
-    if (modelTag) modelTag.textContent = "Demo Fallback";
-    body.innerHTML = "Run <code>train_dr_model.py</code> to train ResNet-18 &amp; EfficientNet-B0 on APTOS 2019 &amp; evaluate on IDRiD.";
-    return;
-  }
-
-  tag.textContent = "APTOS + IDRiD Verified";
-  if (modelTag) modelTag.textContent = "APTOS Trained ✓";
-
-  const ds = metrics.datasets || {};
-  const apt = ds.aptos2019 || {};
-  const idr = ds.idrid || {};
-  let html = `<div style="margin-bottom:8px;">
-    <strong>APTOS 2019:</strong> ${apt.total || 0} images (Train ${apt.train || 0} / Val ${apt.val || 0} / Test ${apt.test || 0})<br/>
-    <strong>IDRiD External:</strong> ${idr.total || 0} images (completely held out)
-  </div>`;
-
-  keys.forEach((k) => {
-    const m = models[k];
-    const t = m.aptosTest || {};
-    const id = m.idridExternal || {};
-    html += `
-      <div class="bench-item">
-        <strong class="bench-item-title">${escHtml(k)}</strong> (${m.epochs} epochs)<br/>
-        APTOS Test: Acc <strong>${((t.accuracy || 0) * 100).toFixed(1)}%</strong> | QWK <strong>${t.qwk ?? "--"}</strong> | Ref AUC <strong>${t.referableAuc ?? "--"}</strong><br/>
-        IDRiD Ext: Acc <strong>${((id.accuracy || 0) * 100).toFixed(1)}%</strong> | QWK <strong>${id.qwk ?? "--"}</strong> | Ref AUC <strong>${id.referableAuc ?? "--"}</strong>
-      </div>
-    `;
-  });
-  body.innerHTML = html;
-}
+// =========================================================================
+// Camp Summary Rendering
+// =========================================================================
 
 function renderCampSummary(summary) {
   document.getElementById("kpiTotal").textContent     = summary.totalScreened || 0;
@@ -762,7 +950,7 @@ function renderCampSummary(summary) {
 
   const dist = summary.gradeDistribution || [0,0,0,0,0];
   const maxVal = Math.max(1, ...dist);
-  const labels = ["0: No DR", "1: Mild", "2: Moderate", "3: Severe", "4: Proliferative"];
+  const labels = ["0: No DR", "1: Mild DR", "2: Moderate DR", "3: Severe DR", "4: Proliferative DR"];
   const barBox = document.getElementById("campGradeBars");
   barBox.innerHTML = "";
   dist.forEach((cnt, idx) => {
@@ -780,17 +968,18 @@ function renderCampSummary(summary) {
   const tbody = document.getElementById("campTableBody");
   const recs = summary.recentRecords || [];
   if (!Array.isArray(recs) || recs.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" style="color:var(--text-muted);">No records saved yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="color:var(--text-muted);">No records saved yet.</td></tr>';
     return;
   }
   tbody.innerHTML = recs.map((r) => `
     <tr>
-      <td><strong class="table-patient-name">${escHtml(r.patientName || "Walk-in Patient")}</strong></td>
+      <td><strong class="table-patient-name">${escHtml(r.patientName || "Not Provided")}</strong></td>
       <td>${escHtml(r.patientId)}</td>
+      <td>${escHtml(r.age || "--")}</td>
       <td>${escHtml(r.phcLocation || "--")}</td>
       <td>${escHtml(r.qualityStatus)}</td>
       <td>${escHtml(r.gradeName)}</td>
-      <td>${Math.round((r.confidence || 0) * 100)}%</td>
+      <td>${((r.confidence || 0) * 100).toFixed(1)}%</td>
       <td>${escHtml(r.triageTier)}</td>
       <td>${escHtml(r.recommendedOphthalmologist || "--")}</td>
       <td>${escHtml(r.clinicianStatus)}</td>

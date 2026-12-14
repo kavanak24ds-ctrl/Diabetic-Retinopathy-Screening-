@@ -7,22 +7,103 @@ Python's built-in http.server + dr_engine.py (zero MATLAB license needed).
 from __future__ import annotations
 
 import base64
+import io
 import json
 import mimetypes
 import threading
+import urllib.parse
 import webbrowser
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 import dr_engine as eng
 import ophthalmologist_finder as oph
 
 UI_DIR = eng.ROOT_DIR / "ui"
 REPORTS_DIR = eng.REPORTS_DIR
+APP_DIR = (eng.ROOT_DIR / "app").resolve()
+SRC_DIR = (eng.ROOT_DIR / "src").resolve()
 
 _LAST_SESSION: Dict[str, Any] = {}
+_SESSIONS_BY_ID: Dict[str, Dict[str, Any]] = {}
+_SESSION_COUNTER = 0
 _SESSION_LOCK = threading.Lock()
+
+MAX_UPLOAD_IMAGES = 5
+
+MATLAB_GROUPS: Dict[str, str] = {
+    "app/launchApp.m": "App & Launcher",
+    "app/DRScreeningApp.m": "App & Launcher",
+    "src/quality/qualityConfig.m": "Image Loading & Quality Gate",
+    "src/quality/checkFundusQuality.m": "Image Loading & Quality Gate",
+    "src/quality/tuneQualityThresholds.m": "Image Loading & Quality Gate",
+    "src/quality/generateDemoFundusSamples.m": "Image Loading & Quality Gate",
+    "src/preprocess/preprocessFundus.m": "Preprocessing",
+    "src/grading/splitAptosDataset.m": "DR Grading & Confidence",
+    "src/grading/buildDRNetwork.m": "DR Grading & Confidence",
+    "src/grading/trainDRModel.m": "DR Grading & Confidence",
+    "src/grading/predictDRGrade.m": "DR Grading & Confidence",
+    "src/xai/computeGradCAM.m": "Explainability & Lesions",
+    "src/xai/computeLIME.m": "Explainability & Lesions",
+    "src/xai/detectCandidateLesions.m": "Explainability & Lesions",
+    "src/xai/verifyLesionsAgainstIDRiD.m": "Explainability & Lesions",
+    "src/triage/evaluateTriage.m": "Triage & Camp Log",
+    "src/triage/campLogManager.m": "Triage & Camp Log",
+    "src/voice/generateOfflineVoiceClips.m": "Voice Guidance",
+    "src/voice/getVoiceClipForTriage.m": "Voice Guidance",
+    "src/voice/playVoiceResult.m": "Voice Guidance",
+    "src/report/generateScreeningReport.m": "Patient Report",
+    "src/eval/evaluateDRModel.m": "Dataset Evaluation",
+    "src/eval/runSeparateEvaluations.m": "Dataset Evaluation",
+}
+
+
+def list_matlab_sources() -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    for base_dir in (APP_DIR, SRC_DIR):
+        if not base_dir.exists():
+            continue
+        for p in sorted(base_dir.rglob("*.m")):
+            rel = p.relative_to(eng.ROOT_DIR).as_posix()
+            items.append({
+                "path": rel,
+                "name": p.name,
+                "group": MATLAB_GROUPS.get(rel, "MATLAB Module"),
+                "bytes": p.stat().st_size,
+            })
+    return items
+
+
+def _resolve_matlab_path(rel_path: str) -> Optional[Path]:
+    clean = (rel_path or "").replace("\\", "/").lstrip("/")
+    if not clean.endswith(".m"):
+        return None
+    target = (eng.ROOT_DIR / clean).resolve()
+    if not target.is_file():
+        return None
+    if APP_DIR in target.parents or SRC_DIR in target.parents:
+        return target
+    return None
+
+
+def _validate_patient_meta(meta: Dict[str, Any]) -> Tuple[bool, str]:
+    pname = str(meta.get("patientName") or "").strip()
+    if not pname:
+        return False, "Please enter the patient's name to continue."
+    raw_age = meta.get("age")
+    if raw_age is None or str(raw_age).strip() == "":
+        return False, "Please enter the patient's age."
+    try:
+        age_val = float(raw_age)
+    except (TypeError, ValueError):
+        return False, "Please enter a valid numerical age."
+    if age_val < 0:
+        return False, "Age cannot be negative. Please enter a valid numerical age (1-120)."
+    if age_val < 1 or age_val > 120:
+        return False, "Please enter a valid patient age between 1 and 120 years."
+    return True, ""
 
 
 class RetinaHandler(BaseHTTPRequestHandler):
@@ -54,9 +135,50 @@ class RetinaHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:
-        clean_path = self.path.split("?", 1)[0]
+        parsed = urllib.parse.urlsplit(self.path)
+        clean_path = parsed.path
         if clean_path == "/api/health":
             self._send_json({"ok": True, "engine": "python_web"})
+            return
+
+        if clean_path == "/api/matlab_file":
+            qs = urllib.parse.parse_qs(parsed.query)
+            rel = (qs.get("path") or [""])[0]
+            download = (qs.get("download") or ["0"])[0] == "1"
+            target = _resolve_matlab_path(rel)
+            if target is None:
+                self.send_error(404, "MATLAB source file not found")
+                return
+            if download:
+                raw = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            else:
+                self._send_json({
+                    "path": target.relative_to(eng.ROOT_DIR).as_posix(),
+                    "name": target.name,
+                    "content": target.read_text(encoding="utf-8", errors="replace"),
+                })
+            return
+
+        if clean_path == "/api/matlab_bundle.zip":
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for item in list_matlab_sources():
+                    fp = _resolve_matlab_path(item["path"])
+                    if fp is not None:
+                        zf.write(fp, arcname=item["path"])
+            raw = buf.getvalue()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="DR_Screening_MATLAB_Source.zip"')
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
             return
 
         if clean_path.startswith("/reports/"):
@@ -88,6 +210,8 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     "campSummary": eng.get_camp_summary(),
                     "phcPresets": oph.get_phc_presets(),
                     "modelMetrics": eng.get_training_metrics(),
+                    "matlabFiles": list_matlab_sources(),
+                    "maxUploadImages": MAX_UPLOAD_IMAGES,
                 })
                 return
 
@@ -118,6 +242,10 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "run_demo_case":
+                ok, err_msg = _validate_patient_meta(payload)
+                if not ok:
+                    self._send_json({"error": err_msg}, status=400)
+                    return
                 demos = eng.ensure_demo_cases()
                 key = str(payload.get("demoCase", "good"))
                 img_path = demos.get(key, demos["good"])
@@ -127,6 +255,10 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "upload_and_screen":
+                ok, err_msg = _validate_patient_meta(payload)
+                if not ok:
+                    self._send_json({"error": err_msg}, status=400)
+                    return
                 uri = str(payload.get("imageDataUri", ""))
                 if "," in uri:
                     b64 = uri.split(",", 1)[1]
@@ -152,8 +284,9 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "save_camp_record":
+                sid = str(payload.get("sessionId") or "")
                 with _SESSION_LOCK:
-                    sess = dict(_LAST_SESSION)
+                    sess = dict(_SESSIONS_BY_ID.get(sid) or _LAST_SESSION)
                 if not sess:
                     self._send_json({"error": "No active screening session"}, status=400)
                     return
@@ -163,9 +296,9 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     top_o = sess["ophthalmologists"]["recommendations"][0]
                     rec_oph = f"{top_o['doctorName']} ({top_o['hospitalName']})"
                 rec = {
-                    "patientName": meta.get("patientName", "Walk-in Patient"),
+                    "patientName": meta.get("patientName", ""),
                     "patientId": meta.get("patientId", "PHC-001"),
-                    "age": meta.get("age", 0),
+                    "age": meta.get("age", ""),
                     "diabetesYears": meta.get("diabetesYears", 0),
                     "phcLocation": meta.get("phcLocation", "Primary Health Centre"),
                     "recommendedOphthalmologist": rec_oph,
@@ -182,8 +315,9 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "generate_pdf":
+                sid = str(payload.get("sessionId") or "")
                 with _SESSION_LOCK:
-                    sess = dict(_LAST_SESSION)
+                    sess = dict(_SESSIONS_BY_ID.get(sid) or _LAST_SESSION)
                 if not sess or "prep" not in sess:
                     self._send_json({"error": "Run a gradable image first"}, status=400)
                     return
@@ -209,6 +343,7 @@ class RetinaHandler(BaseHTTPRequestHandler):
 
 
 def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
+    global _SESSION_COUNTER
     quality = eng.check_fundus_quality(rgb)
     phc_recs = oph.recommend_ophthalmologists(
         phc_id=meta.get("phcId"),
@@ -224,18 +359,28 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
             {"counts": {"exudateClusters": 0, "haemorrhageClusters": 0, "maCandidates": 0}, "hasSignificantFindings": False},
         )
         with _SESSION_LOCK:
-            _LAST_SESSION.clear()
-            _LAST_SESSION.update({
+            _SESSION_COUNTER += 1
+            sid = f"sess_{_SESSION_COUNTER}"
+            sess_obj = {
                 "patientMeta": meta,
                 "quality": quality,
                 "triage": tri,
                 "ophthalmologists": phc_recs,
-            })
+            }
+            _LAST_SESSION.clear()
+            _LAST_SESSION.update(sess_obj)
+            _SESSIONS_BY_ID[sid] = sess_obj
+            if len(_SESSIONS_BY_ID) > 20:
+                oldest = next(iter(_SESSIONS_BY_ID))
+                _SESSIONS_BY_ID.pop(oldest, None)
         return {
             "kind": "screening_result",
+            "sessionId": sid,
             "isGradable": False,
-            "patientName": meta.get("patientName", "Walk-in Patient"),
+            "patientName": str(meta.get("patientName") or "").strip(),
             "patientId": meta.get("patientId", "PHC-2026-001"),
+            "age": meta.get("age", ""),
+            "diabetesYears": meta.get("diabetesYears", 0),
             "phcLocation": phc_recs["originLabel"],
             "uploadSource": meta.get("uploadSource", "upload" if meta.get("filename") else "demo"),
             "filename": meta.get("filename", ""),
@@ -247,7 +392,7 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     prep = eng.preprocess_fundus(rgb, target_size=224)
-    pred = eng.predict_dr_grade(prep, backbone=str(meta.get("backbone", "resnet18")))
+    pred = eng.predict_dr_grade(prep, backbone=str(meta.get("backbone", "efficientnet_b0")))
     xai = eng.compute_xai_and_lesions(prep, pred)
     tri = eng.evaluate_triage(quality, pred, xai["lesions"])
     lang = str(meta.get("language", "en"))
@@ -261,8 +406,9 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
     )
 
     with _SESSION_LOCK:
-        _LAST_SESSION.clear()
-        _LAST_SESSION.update({
+        _SESSION_COUNTER += 1
+        sid = f"sess_{_SESSION_COUNTER}"
+        sess_obj = {
             "patientMeta": meta,
             "quality": quality,
             "prep": prep,
@@ -270,14 +416,21 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
             "triage": tri,
             "blendedForPdf": xai["blendedForPdf"],
             "ophthalmologists": phc_recs,
-        })
+        }
+        _LAST_SESSION.clear()
+        _LAST_SESSION.update(sess_obj)
+        _SESSIONS_BY_ID[sid] = sess_obj
+        if len(_SESSIONS_BY_ID) > 20:
+            oldest = next(iter(_SESSIONS_BY_ID))
+            _SESSIONS_BY_ID.pop(oldest, None)
 
     return {
         "kind": "screening_result",
+        "sessionId": sid,
         "isGradable": True,
-        "patientName": meta.get("patientName", "Walk-in Patient"),
+        "patientName": str(meta.get("patientName") or "").strip(),
         "patientId": meta.get("patientId", "PHC-2026-001"),
-        "age": meta.get("age", 0),
+        "age": meta.get("age", ""),
         "diabetesYears": meta.get("diabetesYears", 0),
         "phcLocation": phc_recs["originLabel"],
         "uploadSource": meta.get("uploadSource", "upload" if meta.get("filename") else "demo"),
@@ -287,8 +440,8 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         "triageLabel": tri["label"],
         "gradeIndex": pred["gradeIndex"],
         "gradeName": pred["gradeName"],
-        "modelName": pred["modelName"],
-        "isTrainedModel": pred.get("isTrainedModel", False),
+        "stageLabels": eng.STAGE_DISPLAY_NAMES,
+        "lowConfidence": bool(pred["confidence"] < 0.65),
         "confidence": pred["confidence"],
         "probabilities": pred["probabilities"],
         "reviewReasons": tri["reviewReasons"],

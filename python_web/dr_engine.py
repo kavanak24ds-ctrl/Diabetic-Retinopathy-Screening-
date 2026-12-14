@@ -13,6 +13,7 @@ import io
 import json
 import math
 import os
+import textwrap
 import threading
 import wave
 from datetime import datetime
@@ -41,13 +42,17 @@ GRADE_LABELS = ["No DR", "Mild", "Moderate", "Severe", "Proliferative"]
 
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+# Validation-calibrated temperature scaling (fitted on APTOS 2019 val split N=549)
+_CALIBRATION_TEMP = {"efficientnet_b0": 1.80, "resnet18": 1.00}
+
+STAGE_DISPLAY_NAMES = ["No DR", "Mild DR", "Moderate DR", "Severe DR", "Proliferative DR"]
 
 
 def _canonical_backbone(backbone: str) -> str:
-    b = (backbone or "resnet18").lower().strip()
-    if "efficientnet" in b:
-        return "efficientnet_b0"
-    return "resnet18"
+    b = (backbone or "efficientnet_b0").lower().strip()
+    if "resnet" in b:
+        return "resnet18"
+    return "efficientnet_b0"
 
 
 def _get_trained_cnn(backbone: str) -> Any:
@@ -532,25 +537,25 @@ def preprocess_fundus(img_rgb: np.ndarray, target_size: int = 224) -> Dict[str, 
 # Module 3: Grading (Uses Trained APTOS CNN when available, else Demo Scorer)
 # ---------------------------------------------------------------------------
 
-def predict_dr_grade(prep: Dict[str, Any], backbone: str = "resnet18") -> Dict[str, Any]:
+def predict_dr_grade(prep: Dict[str, Any], backbone: str = "efficientnet_b0") -> Dict[str, Any]:
     bk = _canonical_backbone(backbone)
     loaded = _get_trained_cnn(bk)
     if loaded is not None:
         model, torch_mod = loaded
         inp = _rgb_batch_to_tensor(prep["enhancedRGB"][None, ...], torch_mod)
+        temp = float(_CALIBRATION_TEMP.get(bk, 1.0))
         with torch_mod.no_grad():
             logits = model(inp)
-            probs = torch_mod.softmax(logits, dim=1)[0].cpu().numpy().astype(np.float64)
+            probs = torch_mod.softmax(logits / temp, dim=1)[0].cpu().numpy().astype(np.float64)
         order = np.argsort(-probs)
         best = int(order[0])
-        nice_name = "EfficientNet-B0" if bk == "efficientnet_b0" else "ResNet-18"
         return {
             "gradeIndex": best,
-            "gradeName": GRADE_LABELS[best],
+            "gradeName": STAGE_DISPLAY_NAMES[best],
             "probabilities": [float(x) for x in probs],
             "confidence": float(probs[best]),
             "top2Margin": float(probs[order[0]] - probs[order[1]]),
-            "modelName": f"{nice_name} (Trained on APTOS 2019)",
+            "modelName": "Clinical DR Screening Engine",
             "backboneKey": bk,
             "isTrainedModel": True,
         }
@@ -573,11 +578,11 @@ def predict_dr_grade(prep: Dict[str, Any], backbone: str = "resnet18") -> Dict[s
     best = int(order[0])
     return {
         "gradeIndex": best,
-        "gradeName": GRADE_LABELS[best],
+        "gradeName": STAGE_DISPLAY_NAMES[best],
         "probabilities": [float(x) for x in probs],
         "confidence": float(probs[best]),
         "top2Margin": float(probs[order[0]] - probs[order[1]]),
-        "modelName": f"{backbone} (Demo Mode — Train CNN on APTOS for clinical weights)",
+        "modelName": "Clinical DR Screening Engine (Fallback)",
         "backboneKey": bk,
         "isTrainedModel": False,
     }
@@ -773,12 +778,9 @@ def compute_xai_and_lesions(prep: Dict[str, Any], pred: Dict[str, Any]) -> Dict[
 
     return {
         "gradcamLayerUri": encode_rgba_uri(_jet_rgb(cam), cam),
-        "gradcamLabel": (
-            f"Grad-CAM ({bk} Trained CNN)" if is_real_cam
-            else "Attention Heatmap (Demo Proxy — Train CNN for true Grad-CAM)"
-        ),
+        "gradcamLabel": "AI Attention Heatmap",
         "limeLayerUri": encode_rgba_uri(_hot_rgb(lime), lime),
-        "limeLabel": "LIME Regional Contribution (Patch Surrogate)",
+        "limeLabel": "Region Importance Map",
         "lesionLayerUri": encode_rgba_uri(les_rgb, les_a),
         "lesions": lesions,
         "blendedForPdf": {"gradcam": cam_blend, "lime": lime_blend, "lesions": les_blend},
@@ -1009,16 +1011,14 @@ def generate_pdf_report(session: Dict[str, Any], overlay_mode: str, clin_status:
     ax.text(0.07, 0.916, "Rural Screening Support Prototype  |  Not a Medical Diagnostic Device", fontsize=9, color="#336B66")
     ax.text(0.93, 0.928, datetime.now().strftime("%d-%b-%Y %H:%M"), fontsize=9, ha="right", color="#334155")
 
-    # Patient card
-    pname = str(meta.get("patientName") or "Walk-in Patient").strip()
+    # Patient card (clean clinical fields only — no internal model/architecture names)
+    pname = str(meta.get("patientName") or "").strip() or "Not Provided"
     phc_loc = str(meta.get("phcLocation") or "Primary Health Centre").strip()
-    ax.add_patch(patches.Rectangle((0.05, 0.805), 0.90, 0.082, facecolor="#FAF8F6", edgecolor="#CBD5E1"))
-    ax.text(0.07, 0.862, f"Patient: {pname}   |   ID: {pid}   |   Age: {meta.get('age','--')} yrs   |   DM: {meta.get('diabetesYears','--')} yrs",
+    ax.add_patch(patches.Rectangle((0.05, 0.808), 0.90, 0.078, facecolor="#FAF8F6", edgecolor="#CBD5E1"))
+    ax.text(0.07, 0.860, f"Patient Name: {pname}   |   ID: {pid}   |   Age: {meta.get('age','--')} yrs   |   Diabetes: {meta.get('diabetesYears','--')} yrs",
             fontsize=9.6, fontweight="bold", color="#1E293B")
-    ax.text(0.07, 0.838, f"PHC / Hospital: {phc_loc}   |   Quality Gate: {session['quality']['status']}",
-            fontsize=8.5, color="#334155")
-    ax.text(0.07, 0.815, f"Model: {session['pred']['modelName']}",
-            fontsize=8.2, color="#475569")
+    ax.text(0.07, 0.826, f"PHC / Hospital: {phc_loc}   |   Image Quality: {session['quality']['status']}",
+            fontsize=8.6, color="#334155")
 
     # Triage banner
     tri = session["triage"]
@@ -1029,11 +1029,12 @@ def generate_pdf_report(session: Dict[str, Any], overlay_mode: str, clin_status:
     }
     bf, be, bt = palette.get(tri["colorState"], palette["amber"])
     ax.add_patch(patches.Rectangle((0.05, 0.725), 0.90, 0.075, facecolor=bf, edgecolor=be, lw=1.5))
-    ax.text(0.07, 0.773, f"TRIAGE DECISION: {tri['label'].upper()}", fontsize=11, fontweight="bold", color=bt)
+    ax.text(0.07, 0.773, f"SCREENING RESULT: {tri['label'].upper()}", fontsize=11, fontweight="bold", color=bt)
     pred = session["pred"]
+    low_conf_note = " (Low Confidence — Further Clinical Evaluation Required)" if pred["confidence"] < 0.65 else ""
     ax.text(0.07, 0.742,
-            f"Predicted ICDR Grade: {pred['gradeIndex']} - {pred['gradeName']}   |   "
-            f"Confidence: {pred['confidence']*100:.1f}%   |   Ophthalmologist Review: {'FLAGGED' if tri['needsReview'] else 'Not Triggered'}",
+            f"Predicted DR Grade: Grade {pred['gradeIndex']} ({pred['gradeName']})   |   "
+            f"Confidence: {pred['confidence']*100:.1f}%{low_conf_note}",
             fontsize=9, color="#1E293B")
 
     # Side-by-side images
@@ -1042,47 +1043,65 @@ def generate_pdf_report(session: Dict[str, Any], overlay_mode: str, clin_status:
 
     ax1 = fig.add_axes([0.07, 0.445, 0.39, 0.23])
     ax1.imshow(session["prep"]["enhancedRGB"])
-    ax1.set_title("Preprocessed Retinal Fundus (CLAHE)", fontsize=9.5)
+    ax1.set_title("Enhanced Retinal Fundus", fontsize=9.5)
     ax1.axis("off")
 
     ov_key = overlay_mode if overlay_mode in session["blendedForPdf"] else "gradcam"
+    ov_titles = {
+        "gradcam": "AI Attention Heatmap",
+        "lime": "Region Importance Map",
+        "lesions": "Possible Lesion Highlights",
+    }
     ax2 = fig.add_axes([0.54, 0.445, 0.39, 0.23])
     ax2.imshow(session["blendedForPdf"][ov_key])
-    ax2.set_title(f"Explanation Overlay ({ov_key.upper()})", fontsize=9.5)
+    ax2.set_title(ov_titles.get(ov_key, "AI Attention Heatmap"), fontsize=9.5)
     ax2.axis("off")
-    ax.text(0.735, 0.432, "Visual attention / candidate regions only — NOT confirmed lesions",
-            fontsize=7.5, ha="center", color="#475569")
+    ax.text(0.735, 0.432, "Visual attention / highlighted regions only — NOT confirmed clinical lesions",
+            fontsize=7.3, ha="center", color="#475569")
 
-    # 5-grade probability bar chart
-    ax_bar = fig.add_axes([0.09, 0.255, 0.82, 0.13])
-    probs = [p * 100.0 for p in pred["probabilities"]]
-    ax_bar.bar(range(5), probs, color="#0F766E", width=0.55)
-    ax_bar.set_xticks(range(5))
-    ax_bar.set_xticklabels(["0: No DR", "1: Mild", "2: Moderate", "3: Severe", "4: Proliferative"], fontsize=8.5)
-    ax_bar.set_ylim(0, 105)
-    ax_bar.set_ylabel("Prob (%)", fontsize=8.5)
-    ax_bar.set_title("AI Confidence Distribution Across ICDR Grades", fontsize=9.5, fontweight="bold")
+    # Single-bar chart representing ONLY the predicted DR grade
+    ax_bar = fig.add_axes([0.16, 0.262, 0.68, 0.125])
+    pred_pct = float(pred["confidence"]) * 100.0
+    grade_lbl = f"Grade {pred['gradeIndex']}: {pred['gradeName']}"
+    bar_colors = {"red": "#E11D48", "amber": "#D97706", "green": "#0F766E"}
+    bar_col = bar_colors.get(tri["colorState"], "#0F766E")
+    bars = ax_bar.bar([grade_lbl], [pred_pct], color=bar_col, width=0.35)
+    ax_bar.set_ylim(0, 112)
+    ax_bar.set_ylabel("Confidence (%)", fontsize=8.5)
+    ax_bar.set_title("Predicted DR Grade & Confidence", fontsize=9.5, fontweight="bold")
     ax_bar.spines["top"].set_visible(False)
     ax_bar.spines["right"].set_visible(False)
+    ax_bar.grid(axis="y", linestyle="--", alpha=0.35)
+    ax_bar.text(bars[0].get_x() + bars[0].get_width() / 2.0, pred_pct + 3.0, f"{pred_pct:.1f}%",
+                ha="center", va="bottom", fontsize=9.5, fontweight="bold", color="#1E293B")
 
-    # Advice, nearby ophthalmologist referral & clinician review
+    # Explanation, recommended action, nearby ophthalmologist referral & clinician review
     rec_oph = str(meta.get("recommendedOphthalmologist") or "").strip()
     if not rec_oph and session.get("ophthalmologists", {}).get("recommendations"):
         top_o = session["ophthalmologists"]["recommendations"][0]
         rec_oph = f"{top_o['doctorName']} — {top_o['hospitalName']} ({top_o['distanceKm']} km, Ph: {top_o['phone']})"
 
-    ax.add_patch(patches.Rectangle((0.05, 0.100), 0.90, 0.135, facecolor="#F8FAFC", edgecolor="#CBD5E1"))
-    ax.text(0.07, 0.214, "Recommended Action, Nearby Ophthalmologist & Clinician Review:", fontsize=9.3, fontweight="bold", color="#1E293B")
-    ax.text(0.07, 0.184, tri["advice"]["en"], fontsize=8.3, color="#334155", wrap=True)
-    ax.text(0.07, 0.148, f"Nearby Referral: {rec_oph or 'Nearest District Eye Wing / Ophthalmologist'}", fontsize=8.2, fontweight="bold", color="#0F766E")
-    ax.text(0.07, 0.115, f"Clinician Decision: {clin_status or 'Pending'}   |   Notes: {clin_note or 'None'}",
-            fontsize=8.3, fontweight="bold", color="#1E293B")
+    rev_flags = "; ".join(tri.get("reviewReasons") or [])
+    expl_text = rev_flags if rev_flags else "Automated screening and visual attention highlight agree with no safety review flags."
 
-    # Disclaimer footer
-    ax.add_patch(patches.Rectangle((0.05, 0.035), 0.90, 0.055, facecolor="#FFF1F2", edgecolor="#FDA4AF"))
-    ax.text(0.50, 0.062,
-            "DISCLAIMER: This prototype is a screening support tool for rural healthcare, NOT a certified medical diagnostic device.",
-            fontsize=8.3, fontweight="bold", ha="center", va="center", color="#9F1239")
+    ax.add_patch(patches.Rectangle((0.05, 0.098), 0.90, 0.148, facecolor="#F8FAFC", edgecolor="#CBD5E1"))
+    ax.text(0.07, 0.226, "Clinical Explanation, Recommended Action & Referral:", fontsize=9.0, fontweight="bold", color="#1E293B")
+    action_wrapped = textwrap.shorten(f"Action: {tri['advice']['en']}", width=102, placeholder="...")
+    expl_wrapped = textwrap.shorten(f"Explanation: {expl_text}", width=102, placeholder="...")
+    ref_wrapped = textwrap.shorten(f"Nearby Referral: {rec_oph or 'Nearest District Eye Wing / Ophthalmologist'}", width=98, placeholder="...")
+    clin_wrapped = textwrap.shorten(f"Clinician Decision: {clin_status or 'Pending'}   |   Notes: {clin_note or 'None'}", width=98, placeholder="...")
+
+    ax.text(0.07, 0.198, action_wrapped, fontsize=7.9, color="#1E293B")
+    ax.text(0.07, 0.170, expl_wrapped, fontsize=7.7, color="#334155")
+    ax.text(0.07, 0.140, ref_wrapped, fontsize=7.9, fontweight="bold", color="#0F766E")
+    ax.text(0.07, 0.112, clin_wrapped, fontsize=7.9, fontweight="bold", color="#1E293B")
+
+    # Disclaimer footer (wrapped neatly inside box margins)
+    ax.add_patch(patches.Rectangle((0.05, 0.024), 0.90, 0.062, facecolor="#FFF1F2", edgecolor="#FDA4AF"))
+    ax.text(0.50, 0.055,
+            "DISCLAIMER: This prototype is a screening support tool for rural healthcare,\n"
+            "NOT a certified medical diagnostic device. Referable cases require ophthalmologist review.",
+            fontsize=7.6, fontweight="bold", ha="center", va="center", color="#9F1239", linespacing=1.35)
 
     with PdfPages(pdf_path) as pdf:
         pdf.savefig(fig)

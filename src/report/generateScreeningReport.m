@@ -50,13 +50,14 @@ function pdfPath = generateScreeningReport(reportData, outputDir)
     % Patient metadata box
     rectangle(axBg, 'Position', [0.05 0.815 0.90 0.070], 'FaceColor', [0.98 0.97 0.96], ...
         'EdgeColor', [0.86 0.84 0.82]);
+    pname  = char(string(getFieldOr(reportData, 'patientName', 'Not Provided')));
     ageVal = getFieldOr(reportData, 'age', '--');
     dmVal  = getFieldOr(reportData, 'diabetesYears', '--');
     qStat  = reportData.quality.status;
-    text(axBg, 0.07, 0.860, sprintf('Patient ID: %s     |     Age: %s yrs     |     Diabetes Duration: %s yrs', ...
-        pid, string(ageVal), string(dmVal)), 'FontSize', 10, 'FontWeight', 'bold', 'Color', [0.15 0.18 0.20]);
-    text(axBg, 0.07, 0.832, sprintf('Image Quality Gate: %s     |     Model: %s', ...
-        qStat, reportData.pred.modelName), 'FontSize', 9, 'Color', [0.30 0.34 0.36]);
+    text(axBg, 0.07, 0.860, sprintf('Patient: %s   |   ID: %s   |   Age: %s yrs   |   Diabetes: %s yrs', ...
+        pname, pid, string(ageVal), string(dmVal)), 'FontSize', 10, 'FontWeight', 'bold', 'Color', [0.15 0.18 0.20]);
+    text(axBg, 0.07, 0.832, sprintf('Image Quality Gate: %s', qStat), ...
+        'FontSize', 9, 'Color', [0.30 0.34 0.36]);
 
     % Triage color badge
     switch lower(char(reportData.triage.colorState))
@@ -79,24 +80,27 @@ function pdfPath = generateScreeningReport(reportData, outputDir)
 
     axImg1 = axes(fig, 'Position', [0.07 0.445 0.39 0.23]);
     showImageCompat(axImg1, reportData.originalRGB);
-    title(axImg1, 'Preprocessed Retinal Fundus', 'FontSize', 9.5, 'Color', [0.18 0.20 0.22]);
+    title(axImg1, 'Enhanced Retinal Fundus', 'FontSize', 9.5, 'Color', [0.18 0.20 0.22]);
 
     axImg2 = axes(fig, 'Position', [0.54 0.445 0.39 0.23]);
     showImageCompat(axImg2, reportData.overlayRGB);
-    ovLbl = getFieldOr(reportData, 'overlayLabel', 'Explainability Overlay');
-    title(axImg2, ovLbl, 'FontSize', 9.5, 'Color', [0.18 0.20 0.22]);
-    text(axBg, 0.735, 0.432, 'Visual attention / candidate regions only — NOT confirmed lesions', ...
+    title(axImg2, 'AI Attention Heatmap', 'FontSize', 9.5, 'Color', [0.18 0.20 0.22]);
+    text(axBg, 0.735, 0.432, 'Visual attention / highlighted regions only — NOT confirmed lesions', ...
         'FontSize', 7.5, 'HorizontalAlignment', 'center', 'Color', [0.40 0.42 0.45]);
 
-    % 5-class probability bar chart
-    axBars = axes(fig, 'Position', [0.08 0.255 0.84 0.13]);
-    probs = 100 * reportData.pred.probabilities;
-    bar(axBars, probs, 'FaceColor', [0.22 0.62 0.60], 'EdgeColor', 'none');
-    set(axBars, 'XTick', 1:5, 'XTickLabel', {'0: No DR', '1: Mild', '2: Moderate', '3: Severe', '4: Proliferative'}, ...
-        'FontSize', 8.5, 'YGrid', 'on', 'Box', 'off', 'Color', [0.99 0.99 0.99]);
-    ylim(axBars, [0 105]);
-    ylabel(axBars, 'Prob (%)', 'FontSize', 8.5);
-    title(axBars, 'AI Confidence Distribution Across ICDR Grades', 'FontSize', 9.5, 'FontWeight', 'bold');
+    % Single-bar chart representing ONLY the predicted DR grade
+    axBars = axes(fig, 'Position', [0.20 0.255 0.60 0.13]);
+    predPct = 100 * double(reportData.pred.confidence);
+    bar(axBars, 1, predPct, 0.38, 'FaceColor', [0.06 0.46 0.43], 'EdgeColor', 'none');
+    gradeLabelStr = sprintf('Grade %d: %s', reportData.pred.gradeIndex, reportData.pred.gradeName);
+    set(axBars, 'XTick', 1, 'XTickLabel', {gradeLabelStr}, ...
+        'FontSize', 9, 'YGrid', 'on', 'Box', 'off', 'Color', [0.99 0.99 0.99]);
+    xlim(axBars, [0.4 1.6]);
+    ylim(axBars, [0 112]);
+    ylabel(axBars, 'Confidence (%)', 'FontSize', 8.5);
+    title(axBars, 'Predicted DR Grade & Confidence', 'FontSize', 9.5, 'FontWeight', 'bold');
+    text(axBars, 1, predPct + 3.5, sprintf('%.1f%%', predPct), ...
+        'HorizontalAlignment', 'center', 'FontSize', 9.5, 'FontWeight', 'bold');
 
     % Advice & Clinician Review Section
     rectangle(axBg, 'Position', [0.05 0.105 0.90 0.125], 'FaceColor', [0.98 0.98 0.99], 'EdgeColor', [0.82 0.84 0.86]);
@@ -111,11 +115,11 @@ function pdfPath = generateScreeningReport(reportData, outputDir)
     text(axBg, 0.07, 0.125, sprintf('Clinician Decision: %s   |   Notes: %s', cStat, cNote), ...
         'FontSize', 8.5, 'FontWeight', 'bold', 'Color', [0.25 0.28 0.32]);
 
-    % Mandatory Disclaimer Footer
-    rectangle(axBg, 'Position', [0.05 0.035 0.90 0.055], 'FaceColor', [1.00 0.96 0.95], 'EdgeColor', [0.85 0.60 0.58]);
-    text(axBg, 0.50, 0.062, ...
-        'DISCLAIMER: This prototype is a screening support tool for rural health camps, NOT a certified medical diagnostic device.', ...
-        'FontSize', 8.5, 'FontWeight', 'bold', 'HorizontalAlignment', 'center', 'Color', [0.58 0.15 0.15]);
+    % Mandatory Disclaimer Footer (wrapped neatly inside box)
+    rectangle(axBg, 'Position', [0.05 0.024 0.90 0.062], 'FaceColor', [1.00 0.96 0.95], 'EdgeColor', [0.85 0.60 0.58]);
+    text(axBg, 0.50, 0.055, ...
+        sprintf('DISCLAIMER: This prototype is a screening support tool for rural health camps,\nNOT a certified medical diagnostic device. Referable cases require ophthalmologist review.'), ...
+        'FontSize', 7.6, 'FontWeight', 'bold', 'HorizontalAlignment', 'center', 'VerticalAlignment', 'middle', 'Color', [0.58 0.15 0.15]);
 
     % Export 1-page PDF (R2020a+ exportgraphics; fallback to print -dpdf)
     if ~isempty(which('exportgraphics'))

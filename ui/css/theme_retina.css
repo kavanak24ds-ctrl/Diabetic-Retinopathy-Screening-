@@ -1181,6 +1181,188 @@ table.camp-table th {
   color: var(--text-main);
 }
 
+/* Validation errors, step lock, batch queue, 5-stage bars, dataset & MATLAB views */
+.field-error {
+  margin-top: 4px;
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: #BE123C;
+  background: #FFF1F2;
+  border: 1px solid #FECDD3;
+  border-radius: 8px;
+  padding: 5px 8px;
+}
+
+.input-invalid {
+  border-color: #E11D48 !important;
+  box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.12) !important;
+}
+
+.dock-locked {
+  opacity: 0.58;
+  position: relative;
+}
+
+.dock-lock-note {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #B45309;
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  border-radius: 10px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+
+.reg-done-pill {
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #D1FAE5;
+  border: 1px solid #34D399;
+  color: #065F46;
+}
+
+.low-conf-alert {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #FFFBEB;
+  border: 1px solid #FCD34D;
+  color: #92400E;
+  font-size: 0.79rem;
+  font-weight: 700;
+}
+
+.stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.stage-row {
+  display: grid;
+  grid-template-columns: 126px 1fr 50px;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.80rem;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.stage-row.is-active {
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: #F0F9FF;
+  border: 1px solid #BAE6FD;
+  margin-bottom: 12px;
+}
+
+.batch-pill {
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: var(--text-soft);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 0.77rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.batch-pill.active {
+  background: #1D4ED8;
+  border-color: #1D4ED8;
+  color: #FFFFFF;
+}
+
+.dataset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.grade-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.matlab-layout {
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  gap: 14px;
+  align-items: start;
+}
+
+.matlab-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 540px;
+  overflow-y: auto;
+}
+
+.matlab-group-title {
+  font-size: 0.74rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  color: var(--text-accent);
+  margin: 8px 0 2px;
+  letter-spacing: 0.03em;
+}
+
+.matlab-file-btn {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid #DCE6F2;
+  background: #FFFFFF;
+  color: var(--text-main);
+  font-size: 0.80rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.matlab-file-btn:hover { border-color: var(--cyan); background: #F0F9FF; }
+.matlab-file-btn.active { border-color: #1D4ED8; background: #EFF6FF; color: #1D4ED8; font-weight: 800; }
+
+.matlab-code-pre {
+  margin: 0;
+  padding: 14px;
+  border-radius: 12px;
+  background: #F8FAFC;
+  border: 1px solid #DCE6F2;
+  color: #0F172A;
+  font-family: Consolas, "Cascadia Code", monospace;
+  font-size: 0.79rem;
+  line-height: 1.5;
+  max-height: 520px;
+  overflow: auto;
+  white-space: pre;
+}
+
+@media (max-width: 960px) {
+  .matlab-layout { grid-template-columns: 1fr; }
+}
+
 /* Reduce Motion Support */
 body.reduce-motion *, body.reduce-motion .retina-bg, body.reduce-motion .vessel-group,
 body.reduce-motion .vessel-path, body.reduce-motion .scan-ring, body.reduce-motion .scan-ring-inner,

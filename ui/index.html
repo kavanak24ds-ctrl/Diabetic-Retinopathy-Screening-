@@ -7,7 +7,6 @@
   <link rel="stylesheet" href="css/theme_retina.css" />
 </head>
 <body data-state="idle" class="on-welcome">
-  <!-- Reference-Inspired Deep Navy Atmospheric Backdrop + Glowing Cyber-Retinal Waves -->
   <div class="retina-bg" aria-hidden="true"></div>
   <div class="retina-ref-photo" aria-hidden="true"></div>
   <div class="retina-grid-overlay" aria-hidden="true"></div>
@@ -29,9 +28,9 @@
   </div>
 
   <div class="app-shell">
-    <!-- Top Glass Bar -->
+    <!-- Top Glass Bar (Every item navigates to a view) -->
     <header class="top-bar">
-      <div class="brand" onclick="goHome()" style="cursor:pointer;" title="Go to Home">
+      <div class="brand">
         <div class="brand-badge" id="brandIcon">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/>
@@ -40,7 +39,7 @@
         </div>
         <div>
           <h1>Inside the Retina — DR Screening &amp; Referral</h1>
-          <p>PHCs • District Hospitals • Rural India (APTOS 2019 &amp; IDRiD Validated)</p>
+          <p>Primary Health Centres • Rural Eye Screening &amp; Referral Support</p>
         </div>
       </div>
 
@@ -49,13 +48,8 @@
           <button class="tab-btn active" id="tabHomeBtn" onclick="goHome()">Home</button>
           <button class="tab-btn" id="tabScreenBtn" onclick="switchMainTab('screening')">Screening</button>
           <button class="tab-btn" id="tabSpecialistsBtn" onclick="switchMainTab('specialists')">Nearby Specialists</button>
-          <button class="tab-btn" id="tabCampBtn" onclick="switchMainTab('camp')">Camp &amp; Benchmarks</button>
+          <button class="tab-btn" id="tabCampBtn" onclick="switchMainTab('camp')">Camp Summary</button>
         </nav>
-
-        <label class="motion-toggle">
-          <input type="checkbox" id="reduceMotionToggle" onchange="toggleReduceMotion(this.checked)" />
-          Reduce motion
-        </label>
       </div>
     </header>
 
@@ -100,7 +94,7 @@
         </div>
       </div>
 
-      <!-- Serene Minimalist Care Horizon (replaces boxy cards) -->
+      <!-- Serene Minimalist Care Horizon -->
       <div class="soothing-journey" aria-label="Care Pathway">
         <div class="journey-track"></div>
         <div class="journey-nodes">
@@ -116,44 +110,52 @@
     <main id="screeningView" class="hidden">
       <!-- 5-Step Progress Flow -->
       <div class="stepper" id="flowStepper">
-        <div class="step-item active" data-step="1"><span class="step-num">1</span> <span id="step1Label">Upload Fundus</span></div>
-        <div class="step-item" data-step="2"><span class="step-num">2</span> Quality Gate</div>
-        <div class="step-item" data-step="3"><span class="step-num">3</span> AI Grading</div>
-        <div class="step-item" data-step="4"><span class="step-num">4</span> XAI &amp; Nearby Eye Care</div>
+        <div class="step-item active" data-step="1"><span class="step-num">1</span> <span>Patient Details</span></div>
+        <div class="step-item" data-step="2"><span class="step-num">2</span> <span id="step1Label">Upload Fundus</span></div>
+        <div class="step-item" data-step="3"><span class="step-num">3</span> Quality &amp; Screening</div>
+        <div class="step-item" data-step="4"><span class="step-num">4</span> Heatmap &amp; Eye Care</div>
         <div class="step-item" data-step="5"><span class="step-num">5</span> Report &amp; Log</div>
       </div>
 
       <div class="grid-2">
-        <!-- LEFT CONTROL DOCK (Organized into 3 focused cards) -->
+        <!-- LEFT CONTROL DOCK -->
         <aside class="dock-stack">
-          <!-- Dock 1: Patient Profile -->
-          <div class="card">
+          <!-- Dock 1: Mandatory Patient Registration -->
+          <div class="card" id="patientRegCard">
             <div class="section-hdr">
-              <h3>1. Patient Profile</h3>
-              <span class="section-tag">Required</span>
+              <h3>1. Patient Registration</h3>
+              <span class="section-tag" id="regStatusTag">Mandatory</span>
             </div>
             <div class="form-row">
-              <label for="patientNameInput">Patient Full Name</label>
-              <input class="input-ctrl" id="patientNameInput" placeholder="e.g. Lakshmi Devi" />
+              <label for="patientNameInput">Patient Full Name <span style="color:#BE123C;">*</span></label>
+              <input class="input-ctrl" id="patientNameInput" required placeholder="Enter patient's full name" oninput="onPatientFieldInput()" />
+              <div id="nameValidationMsg" class="field-error hidden"></div>
             </div>
             <div class="form-row">
               <label for="patientIdInput">Patient ID</label>
-              <input class="input-ctrl" id="patientIdInput" value="PHC-2026-001" />
+              <input class="input-ctrl" id="patientIdInput" value="PHC-2026-001" oninput="onPatientFieldInput()" />
             </div>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
               <div class="form-row">
-                <label for="ageInput">Age (yrs)</label>
-                <input class="input-ctrl" id="ageInput" type="number" value="54" />
+                <label for="ageInput">Age (yrs) <span style="color:#BE123C;">*</span></label>
+                <input class="input-ctrl" id="ageInput" type="text" inputmode="numeric" autocomplete="off" required placeholder="Enter age (1-120)" oninput="onPatientFieldInput()" />
               </div>
               <div class="form-row">
                 <label for="dmInput">Diabetes (yrs)</label>
-                <input class="input-ctrl" id="dmInput" type="number" value="8" />
+                <input class="input-ctrl" id="dmInput" type="text" inputmode="numeric" autocomplete="off" placeholder="Optional" oninput="onPatientFieldInput()" />
               </div>
+            </div>
+            <div id="ageValidationMsg" class="field-error hidden" style="margin-bottom:8px;"></div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">
+              <span id="regDoneBadge" class="reg-done-pill hidden">✓ Details Verified</span>
+              <button class="btn btn-primary btn-sm" id="patientNextBtn" style="margin-left:auto;" onclick="proceedFromPatientStep()">
+                Next →
+              </button>
             </div>
           </div>
 
           <!-- Dock 2: Hospital / PHC Location -->
-          <div class="card">
+          <div class="card dock-locked" id="phcDockCard">
             <div class="section-hdr">
               <h3>2. Hospital / PHC Location</h3>
               <span class="section-tag">Referral Anchor</span>
@@ -175,36 +177,35 @@
             <div id="gpsStatusText" style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;"></div>
           </div>
 
-          <!-- Dock 3: AI Model & Fundus Image Upload -->
-          <div class="card">
+          <!-- Dock 3: Fundus Image Upload (No internal algorithm names) -->
+          <div class="card dock-locked" id="captureDockCard">
             <div class="section-hdr">
-              <h3>3. Model &amp; Fundus Capture</h3>
-              <span class="section-tag" id="modelStatusTag">CNN Ready</span>
-            </div>
-            <div class="form-row">
-              <label for="backboneSelect">Trained CNN Model</label>
-              <select id="backboneSelect">
-                <option value="resnet18">ResNet-18 (APTOS 2019 Trained)</option>
-                <option value="efficientnetb0">EfficientNet-B0 (APTOS 2019 Trained)</option>
-              </select>
+              <h3>3. Fundus Capture</h3>
+              <span class="section-tag" id="modelStatusTag">Ready</span>
             </div>
 
-            <input type="file" id="browserFileInput" accept="image/png,image/jpeg,image/bmp,image/tiff" class="hidden" onchange="handleBrowserFileUpload(event)" />
+            <div id="captureLockBanner" class="dock-lock-note">
+              Complete Step 1 (Patient Name &amp; Age) and click <strong>Next →</strong> to unlock fundus upload.
+            </div>
+
+            <input type="file" id="browserFileInput" accept="image/png,image/jpeg,image/bmp,image/tiff" multiple class="hidden" onchange="handleBrowserFileUpload(event)" />
 
             <div id="uploadDropzone" class="upload-zone" onclick="triggerUpload()"
                  ondragover="handleDropzoneDragOver(event)"
                  ondragleave="handleDropzoneDragLeave(event)"
                  ondrop="handleDropzoneDrop(event)">
               <div style="font-size:1.35rem; margin-bottom:4px;">📤</div>
-              <div id="uploadZoneTitle" class="upload-zone-title">Upload Retinal Fundus Image</div>
-              <div id="uploadZoneSub" style="font-size:0.76rem; color:var(--text-muted); margin-top:3px;">Click or drag &amp; drop PNG, JPG, BMP, TIFF</div>
+              <div id="uploadZoneTitle" class="upload-zone-title">Upload Retinal Fundus Image(s)</div>
+              <div id="uploadZoneSub" style="font-size:0.76rem; color:var(--text-muted); margin-top:3px;">
+                Click or drag &amp; drop up to <strong>5 images</strong> at once (PNG, JPG, BMP, TIFF)
+              </div>
             </div>
 
             <!-- Explicit "Uploaded" Confirmation Card -->
             <div id="uploadConfirmBox" class="upload-status-box hidden">
               <img id="uploadThumbImg" class="upload-thumb" alt="Uploaded fundus thumbnail" />
               <div style="min-width:0; flex:1;">
-                <div class="uploaded-pill">✓ Uploaded</div>
+                <div class="uploaded-pill" id="uploadedPillText">✓ Uploaded</div>
                 <div id="uploadedFileMeta" class="upload-file-meta"></div>
               </div>
             </div>
@@ -216,7 +217,7 @@
                 <button class="demo-chip" onclick="runDemoCase('borderline')">Dim (Review)</button>
                 <button class="demo-chip" onclick="runDemoCase('blurry')">✕ Blurry (Reject)</button>
                 <button class="demo-chip" onclick="runDemoCase('dark')">✕ Dark (Reject)</button>
-                <button class="demo-chip" style="grid-column:span 2;" onclick="runDemoCase('lesions')">★ Sample With Lesions (Referable DR)</button>
+                <button class="demo-chip" style="grid-column:span 2;" onclick="runDemoCase('lesions')">★ Sample With Lesions (Screening Demo)</button>
               </div>
             </div>
           </div>
@@ -226,13 +227,16 @@
         <section class="card scan-card" id="resultCard">
           <div id="scanSweepEl" class="scan-sweep hidden"></div>
 
+          <!-- Batch Queue Bar (shown when multiple images are uploaded) -->
+          <div id="batchQueueBar" class="batch-bar hidden"></div>
+
           <!-- Empty/Initial Prompt -->
           <div id="emptyStateBox" style="padding:46px 18px; text-align:center;">
             <div style="font-size:2.4rem; margin-bottom:8px;">🔬</div>
             <h3 style="margin:0 0 8px; font-size:1.22rem;">Ready for Retinal Screening</h3>
-            <p style="color:var(--text-soft); margin:0 auto 14px; max-width:520px; line-height:1.5;">
-              Enter the patient's name, verify the Hospital / PHC location, and upload a fundus image (or pick a Demo Case).
-              The system will confirm upload, validate focus/illumination, grade DR severity, explain regions, and recommend nearby ophthalmologists.
+            <p style="color:var(--text-soft); margin:0 auto 14px; max-width:540px; line-height:1.5;">
+              1) Enter the patient's full name and age and click <strong>Next →</strong>.<br/>
+              2) Select your Hospital / PHC location and upload up to <strong>5 fundus images</strong> (or pick a Demo Case).
             </p>
           </div>
 
@@ -244,7 +248,7 @@
             </div>
             <div class="triage-banner">
               <div>
-                <h3 class="triage-title">⚠ Image Rejected by Quality Gate — Recapture Required</h3>
+                <h3 class="triage-title">⚠ Image Rejected by Quality Check — Recapture Required</h3>
                 <p id="rejectReasonsText" style="margin:4px 0 6px; font-weight:600; color:var(--text-warn);"></p>
                 <p id="rejectAdviceText" style="margin:0; color:var(--text-soft);"></p>
               </div>
@@ -285,23 +289,23 @@
               </div>
             </div>
 
-            <!-- Bento Grid: Imaging + 5-Grade ICDR Probabilities -->
+            <!-- Bento Grid: Imaging + DR Grade & 5-Stage Confidence -->
             <div class="results-bento">
-              <!-- Left Bento: Side-by-Side Neutral Retinal Imaging & XAI -->
+              <!-- Left Bento: Side-by-Side Neutral Retinal Imaging & Heatmap -->
               <div class="sub-card">
                 <div class="section-hdr">
-                  <h4>Retinal Imaging &amp; Explainability</h4>
+                  <h4>Retinal Imaging &amp; Explanation</h4>
                   <span class="section-tag" id="qualityBadgeTag">Quality PASS</span>
                 </div>
                 <div class="imaging-pair">
                   <div class="neutral-panel">
-                    <h4>Preprocessed Fundus (CLAHE)</h4>
+                    <h4>Enhanced Retinal Fundus</h4>
                     <div class="fundus-stage">
-                      <img id="origImgEl" alt="Preprocessed fundus" />
+                      <img id="origImgEl" alt="Enhanced retinal fundus" />
                     </div>
                   </div>
                   <div class="neutral-panel">
-                    <h4 id="overlayTitleEl">Grad-CAM Attention Overlay</h4>
+                    <h4 id="overlayTitleEl">AI Attention Heatmap</h4>
                     <div class="fundus-stage">
                       <img id="overlayBaseImgEl" alt="Fundus base" />
                       <img id="overlayHeatImgEl" alt="Explanation layer" style="opacity:0.55;" />
@@ -310,9 +314,9 @@
                 </div>
                 <div class="overlay-controls">
                   <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                    <button class="btn btn-soft btn-sm" id="btnGradcam" onclick="setOverlayMode('gradcam')">Grad-CAM</button>
-                    <button class="btn btn-secondary btn-sm" id="btnLime" onclick="setOverlayMode('lime')">LIME</button>
-                    <button class="btn btn-secondary btn-sm" id="btnLesions" onclick="setOverlayMode('lesions')">Candidate Lesions</button>
+                    <button class="btn btn-soft btn-sm" id="btnGradcam" onclick="setOverlayMode('gradcam')">Attention Heatmap</button>
+                    <button class="btn btn-secondary btn-sm" id="btnLime" onclick="setOverlayMode('lime')">Region Importance</button>
+                    <button class="btn btn-secondary btn-sm" id="btnLesions" onclick="setOverlayMode('lesions')">Lesion Highlights</button>
                   </div>
                   <div style="display:flex; align-items:center; gap:8px;">
                     <label for="opacitySlider" style="font-size:0.79rem; font-weight:700; color:var(--text-soft);">Opacity:</label>
@@ -322,18 +326,18 @@
                 </div>
                 <div class="metric-pills" id="qualityLesionPills"></div>
                 <div style="font-size:0.75rem; color:var(--text-muted); margin-top:7px;">
-                  Visual attention and candidate markers support clinical review — NOT confirmed lesions.
+                  Highlighted regions indicate areas influencing the screening result for clinical review — NOT confirmed lesions.
                 </div>
               </div>
 
-              <!-- Right Bento: Single Predicted ICDR Grade & Referral Urgency -->
+              <!-- Right Bento: Predicted DR Grade + All 5 DR Stages Confidence Breakdown -->
               <div class="sub-card" style="display:flex; flex-direction:column; justify-content:space-between;">
                 <div>
                   <div class="section-hdr">
-                    <h4>ICDR Grading Result</h4>
-                    <span class="section-tag" id="modelOriginTag">APTOS CNN</span>
+                    <h4>DR Grade &amp; Stage Confidence</h4>
+                    <span class="section-tag" id="modelOriginTag">Screened</span>
                   </div>
-                  <div class="conf-bars" id="confBarsContainer"></div>
+                  <div id="confBarsContainer"></div>
                 </div>
                 <div class="urgency-box">
                   <div class="urgency-kicker">Referral Urgency</div>
@@ -349,7 +353,7 @@
                 <h4>Nearby Ophthalmologists &amp; Eye Care Centres</h4>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                   <span class="section-tag" id="ophOriginTag">PHC Nearby</span>
-                  <button class="btn btn-secondary btn-sm" onclick="refreshNearbyOphthalmologists(true, true)">Search Live OSM</button>
+                  <button class="btn btn-secondary btn-sm" onclick="refreshNearbyOphthalmologists(true, true)">Search Live Map</button>
                 </div>
               </div>
               <div id="selectedOphBanner" class="selected-oph-banner"></div>
@@ -380,7 +384,7 @@
             <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between;">
               <div style="display:flex; gap:8px; flex-wrap:wrap; flex:1;">
                 <select id="clinicianDecision" style="width:auto;">
-                  <option value="Accepted">Clinician: Accept AI Grade</option>
+                  <option value="Accepted">Clinician: Accept Screening Grade</option>
                   <option value="Modified">Clinician: Modify Grade</option>
                   <option value="Rejected">Clinician: Reject / Refer</option>
                 </select>
@@ -403,7 +407,7 @@
         <div>
           <h2 style="margin:0; font-size:1.3rem;">Nearby Ophthalmologist &amp; Eye Care Directory</h2>
           <p style="margin:3px 0 0; font-size:0.84rem; color:var(--text-soft);">
-            Locate nearest eye hospitals, Vitreo-Retinal specialists, and Govt District Eye Wings around any Hospital / PHC.
+            Locate nearest eye hospitals, retina specialists, and Govt District Eye Wings around any Hospital / PHC.
           </p>
         </div>
         <span class="section-tag" id="tabOphOriginBadge">Bengaluru North</span>
@@ -435,13 +439,13 @@
       <div id="specialistsGrid" class="oph-grid"></div>
     </section>
 
-    <!-- CAMP ANALYTICS & MODEL BENCHMARKS VIEW -->
+    <!-- CAMP SUMMARY VIEW -->
     <section id="campView" class="card hidden">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
         <div>
-          <h2 style="margin:0; font-size:1.3rem;">PHC Screening Camp Analytics &amp; Model Benchmarks</h2>
+          <h2 style="margin:0; font-size:1.3rem;">PHC Screening Camp Summary</h2>
           <p style="margin:3px 0 0; font-size:0.83rem; color:var(--text-soft);">
-            Offline camp statistics + APTOS 2019 &amp; IDRiD evaluation metrics
+            Offline camp screening statistics and patient referral log
           </p>
         </div>
         <button class="btn btn-secondary" onclick="refreshCampSummary()">Refresh Summary</button>
@@ -454,20 +458,9 @@
         <div class="kpi-card"><div class="kpi-num" id="kpiNotRef" style="color:#047857;">0</div><div class="kpi-lbl">Not Referable</div></div>
       </div>
 
-      <div class="camp-split">
-        <div class="sub-card">
-          <h4 style="margin:0 0 10px;">5-Grade ICDR Distribution</h4>
-          <div class="conf-bars" id="campGradeBars"></div>
-        </div>
-        <div class="sub-card">
-          <div class="section-hdr">
-            <h4>Trained CNN Validation (APTOS 2019 &amp; IDRiD)</h4>
-            <span class="section-tag" id="benchStatusTag">Evaluating...</span>
-          </div>
-          <div id="modelBenchmarksBody" style="font-size:0.82rem; color:var(--text-soft); line-height:1.5;">
-            Loading dataset benchmarks...
-          </div>
-        </div>
+      <div class="sub-card" style="margin-bottom:16px;">
+        <h4 style="margin:0 0 10px;">Camp DR Stage Distribution</h4>
+        <div class="conf-bars" id="campGradeBars"></div>
       </div>
 
       <h4 style="margin:0 0 8px;">Recent Screening Records</h4>
@@ -477,9 +470,10 @@
             <tr>
               <th>Patient Name</th>
               <th>Patient ID</th>
+              <th>Age</th>
               <th>PHC / Hospital</th>
               <th>Quality</th>
-              <th>AI Grade</th>
+              <th>DR Grade</th>
               <th>Confidence</th>
               <th>Triage</th>
               <th>Recommended Ophthalmologist</th>
@@ -487,7 +481,7 @@
             </tr>
           </thead>
           <tbody id="campTableBody">
-            <tr><td colspan="9" style="color:var(--text-muted);">No records saved yet.</td></tr>
+            <tr><td colspan="10" style="color:var(--text-muted);">No records saved yet.</td></tr>
           </tbody>
         </table>
       </div>
