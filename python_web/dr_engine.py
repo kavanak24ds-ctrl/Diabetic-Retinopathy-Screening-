@@ -929,6 +929,9 @@ def append_camp_record(rec: Dict[str, Any]) -> Dict[str, Any]:
         "recommendedOphthalmologist", "qualityStatus", "gradeIndex", "gradeName",
         "confidence", "triageTier", "clinicianStatus", "clinicianComment",
     ]
+    rec_to_save = dict(rec)
+    if not rec_to_save.get("timestamp"):
+        rec_to_save["timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with _LOG_LOCK:
         records: List[Dict[str, Any]] = []
         if json_path.exists():
@@ -936,7 +939,7 @@ def append_camp_record(rec: Dict[str, Any]) -> Dict[str, Any]:
             if txt:
                 loaded = json.loads(txt)
                 records = loaded if isinstance(loaded, list) else [loaded]
-        records.append(rec)
+        records.append(rec_to_save)
         json_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
         if records:
             extra = [k for r in records for k in r.keys() if k not in fieldnames]
@@ -984,7 +987,7 @@ def _summarize_records(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "needsReviewCount": rev,
         "recaptureCount": rec_c,
         "notReferableCount": not_ref,
-        "recentRecords": list(reversed(records[-10:])),
+        "recentRecords": list(reversed(records[-50:])),
     }
 
 
@@ -1014,10 +1017,18 @@ def generate_pdf_report(session: Dict[str, Any], overlay_mode: str, clin_status:
     # Patient card (clean clinical fields only — no internal model/architecture names)
     pname = str(meta.get("patientName") or "").strip() or "Not Provided"
     phc_loc = str(meta.get("phcLocation") or "Primary Health Centre").strip()
+    if meta.get("lat") is not None and meta.get("lon") is not None and "GPS" not in phc_loc:
+        phc_loc = f"{phc_loc} (GPS {float(meta['lat']):.4f}, {float(meta['lon']):.4f})"
+    def _fmt_yr(v: Any) -> str:
+        try:
+            fv = float(v)
+            return str(int(fv)) if fv.is_integer() else f"{fv:g}"
+        except Exception:
+            return str(v) if v not in (None, "") else "--"
     ax.add_patch(patches.Rectangle((0.05, 0.808), 0.90, 0.078, facecolor="#FAF8F6", edgecolor="#CBD5E1"))
-    ax.text(0.07, 0.860, f"Patient Name: {pname}   |   ID: {pid}   |   Age: {meta.get('age','--')} yrs   |   Diabetes: {meta.get('diabetesYears','--')} yrs",
+    ax.text(0.07, 0.860, f"Patient Name: {pname}   |   ID: {pid}   |   Age: {_fmt_yr(meta.get('age'))} yrs   |   Diabetes: {_fmt_yr(meta.get('diabetesYears'))} yrs",
             fontsize=9.6, fontweight="bold", color="#1E293B")
-    ax.text(0.07, 0.826, f"PHC / Hospital: {phc_loc}   |   Image Quality: {session['quality']['status']}",
+    ax.text(0.07, 0.826, f"PHC / Hospital: {textwrap.shorten(phc_loc, width=72, placeholder='...')}   |   Image Quality: {session['quality']['status']}",
             fontsize=8.6, color="#334155")
 
     # Triage banner

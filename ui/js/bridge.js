@@ -1,5 +1,5 @@
 /* =========================================================================
-   Dual-Mode Bridge: Works in BOTH MATLAB uihtml AND Local Browser Web App
+   DR-Scan Dual-Mode Bridge: Local Web App + MATLAB uihtml Support
    ========================================================================= */
 
 let matlabComponent = null;
@@ -16,6 +16,12 @@ let batchResults = [];
 let activeBatchIndex = 0;
 let toastTimer = null;
 
+// Authentication & Session State
+let isAuthenticated = false;
+let currentWorker = null;
+let pendingAuthTab = null;
+let sessionSavedToCamp = false;
+
 function escHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -26,6 +32,8 @@ function escHtml(str) {
 
 function setup(htmlComponent) {
   matlabComponent = htmlComponent;
+  isAuthenticated = true; // MATLAB desktop mode runs locally inside uifigure
+  _syncAuthChrome();
   htmlComponent.addEventListener("DataChanged", function () {
     const data = htmlComponent.Data;
     if (!data || data.source !== "matlab") return;
@@ -48,10 +56,15 @@ async function sendToBackend(action, payload) {
   try {
     const resp = await fetch("/api/" + action, {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload || {})
     });
     const data = await resp.json();
+    if (resp.status === 401) {
+      _handleUnauthorized(data.error || "Please log in with your PHC worker credentials.");
+      return null;
+    }
     if (!resp.ok) {
       showToast(data.error || ("Request failed (HTTP " + resp.status + ")"), "⚠");
       setAppState("amber", "⚠", "Validation / Input Error");
@@ -67,15 +80,215 @@ async function sendToBackend(action, payload) {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closePdfModal();
+    }
+  });
   if (!matlabComponent) {
     setTimeout(() => {
       if (!matlabComponent) sendToBackend("init", {});
-    }, 100);
+    }, 60);
   }
 });
 
 // =========================================================================
-// Navigation, Toast & State
+// Authentication Portal & Session Handling
+// =========================================================================
+
+function _syncAuthChrome() {
+  const guestBtns = document.getElementById("guestAuthButtons");
+  const wrkControls = document.getElementById("workerSessionControls");
+  const wrkNameEl = document.getElementById("workerSessionName");
+
+  if (isAuthenticated) {
+    if (guestBtns) guestBtns.classList.add("hidden");
+    if (wrkControls) wrkControls.classList.remove("hidden");
+    if (wrkNameEl) {
+      wrkNameEl.textContent = currentWorker
+        ? `${currentWorker.fullName} (${currentWorker.username})`
+        : "PHC Worker";
+    }
+  } else {
+    if (guestBtns) guestBtns.classList.remove("hidden");
+    if (wrkControls) wrkControls.classList.add("hidden");
+    if (wrkNameEl) wrkNameEl.textContent = "PHC Worker";
+  }
+}
+
+function _applyWorkerDefaultPhc() {
+  if (!currentWorker || !currentWorker.phcId || userGpsCoords) return;
+  const sel = document.getElementById("phcSelect");
+  const specSel = document.getElementById("specPhcSelect");
+  if (sel && Array.from(sel.options).some((o) => o.value === currentWorker.phcId)) {
+    sel.value = currentWorker.phcId;
+  }
+  if (specSel && Array.from(specSel.options).some((o) => o.value === currentWorker.phcId)) {
+    specSel.value = currentWorker.phcId;
+  }
+}
+
+function _handleUnauthorized(noticeMsg) {
+  isAuthenticated = false;
+  currentWorker = null;
+  _syncAuthChrome();
+  resetScreeningDashboard(false, false);
+  _clearCampViewData();
+  openAuthView("phc", noticeMsg || "PHC Worker authentication is required to access screening and patient records.");
+}
+
+function openAuthView(option = "phc", noticeMsg = "") {
+  document.body.classList.remove("on-welcome");
+  ["welcomeView", "screeningView", "specialistsView", "campView"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add("hidden");
+  });
+  document.getElementById("loginView").classList.remove("hidden");
+  _setActiveNavTab("");
+  selectAuthOption(option);
+
+  const noticeEl = document.getElementById("authNoticeBox");
+  if (noticeMsg) {
+    noticeEl.textContent = noticeMsg;
+    noticeEl.classList.remove("hidden");
+  } else {
+    noticeEl.classList.add("hidden");
+    noticeEl.textContent = "";
+  }
+  clearLoginError();
+  if (option === "phc") {
+    setTimeout(() => {
+      const u = document.getElementById("loginUsernameInput");
+      if (u) u.focus();
+    }, 50);
+  }
+}
+
+function selectAuthOption(option) {
+  const isPhc = option !== "guest";
+  document.getElementById("authRolePhcBtn").classList.toggle("active", isPhc);
+  document.getElementById("authRoleGuestBtn").classList.toggle("active", !isPhc);
+  document.getElementById("phcLoginForm").classList.toggle("hidden", !isPhc);
+  document.getElementById("guestPortalPanel").classList.toggle("hidden", isPhc);
+  clearLoginError();
+}
+
+function togglePasswordVisibility() {
+  const pw = document.getElementById("loginPasswordInput");
+  const btn = document.getElementById("togglePwBtn");
+  if (!pw || !btn) return;
+  const show = pw.type === "password";
+  pw.type = show ? "text" : "password";
+  btn.textContent = show ? "Hide" : "Show";
+}
+
+function clearLoginError() {
+  const box = document.getElementById("loginErrorBox");
+  if (box) {
+    box.textContent = "";
+    box.classList.add("hidden");
+  }
+}
+
+function _showLoginError(msg) {
+  const box = document.getElementById("loginErrorBox");
+  if (box) {
+    box.textContent = msg;
+    box.classList.remove("hidden");
+  }
+}
+
+async function submitPhcLogin(evt) {
+  if (evt) evt.preventDefault();
+  clearLoginError();
+
+  const uEl = document.getElementById("loginUsernameInput");
+  const pEl = document.getElementById("loginPasswordInput");
+  const btn = document.getElementById("loginSubmitBtn");
+  const username = (uEl.value || "").trim();
+  const password = pEl.value || "";
+
+  if (!username) {
+    _showLoginError("Please enter your PHC worker username.");
+    uEl.focus();
+    return;
+  }
+  if (!password) {
+    _showLoginError("Please enter your password.");
+    pEl.focus();
+    return;
+  }
+
+  btn.disabled = true;
+  const prevTxt = btn.textContent;
+  btn.textContent = "Verifying Credentials...";
+
+  try {
+    const resp = await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await resp.json();
+    pEl.value = "";
+
+    if (!resp.ok || !data.authenticated) {
+      _showLoginError(data.error || "Invalid PHC worker username or password.");
+      pEl.focus();
+      return;
+    }
+
+    handleBackendPayload(data);
+    const dest = pendingAuthTab || "screening";
+    pendingAuthTab = null;
+    switchMainTab(dest);
+    showToast(`Welcome, ${data.worker.fullName}`, "✓");
+    _autoDetectGpsIfPermitted();
+  } catch (err) {
+    _showLoginError("Unable to reach authentication server. Please try again.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevTxt;
+  }
+}
+
+async function logoutPhcWorker() {
+  if (!matlabComponent) {
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+    } catch (_) {}
+  }
+  isAuthenticated = false;
+  currentWorker = null;
+  pendingAuthTab = null;
+  _syncAuthChrome();
+  resetScreeningDashboard(false, false);
+  _clearCampViewData();
+  goHome();
+  showToast("Logged out of PHC Worker session", "✓");
+}
+
+function handleGetStarted() {
+  if (isAuthenticated) {
+    switchMainTab("screening");
+  } else {
+    pendingAuthTab = "screening";
+    openAuthView("phc", "Sign in with your PHC Worker credentials to start retinal screening.");
+  }
+}
+
+function openPublicSpecialists() {
+  switchMainTab("specialists");
+}
+
+// =========================================================================
+// Navigation, Modals & State
 // =========================================================================
 
 function showToast(msg, icon = "✓") {
@@ -97,20 +310,33 @@ function _setActiveNavTab(activeId) {
 function goHome() {
   document.body.classList.add("on-welcome");
   document.getElementById("welcomeView").classList.remove("hidden");
-  ["screeningView", "specialistsView", "campView"].forEach((id) => {
-    document.getElementById(id).classList.add("hidden");
+  ["loginView", "screeningView", "specialistsView", "campView"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add("hidden");
   });
   _setActiveNavTab("tabHomeBtn");
   setAppState("idle", "●", "Ready");
 }
 
 function enterScreening() {
+  if (!isAuthenticated && !matlabComponent) {
+    pendingAuthTab = "screening";
+    openAuthView("phc", "PHC Worker login is required before scanning patients or viewing clinical results.");
+    return;
+  }
   switchMainTab("screening");
 }
 
 function switchMainTab(tab) {
+  if (!matlabComponent && !isAuthenticated && (tab === "screening" || tab === "camp")) {
+    pendingAuthTab = tab;
+    openAuthView("phc", "Please sign in with your PHC Worker account to access PHC screening and patient history.");
+    return;
+  }
+
   document.body.classList.remove("on-welcome");
   document.getElementById("welcomeView").classList.add("hidden");
+  document.getElementById("loginView").classList.add("hidden");
 
   const map = {
     screening: { view: "screeningView", btn: "tabScreenBtn" },
@@ -123,8 +349,21 @@ function switchMainTab(tab) {
   });
   _setActiveNavTab(chosen.btn);
 
+  if (tab === "screening") _autoDetectGpsIfPermitted();
   if (tab === "camp") refreshCampSummary();
   if (tab === "specialists") searchSpecialistsTab(false);
+}
+
+function closePdfModal() {
+  const modal = document.getElementById("pdfPreviewModal");
+  const frame = document.getElementById("pdfPreviewFrame");
+  const sum = document.getElementById("pdfModalSummary");
+  if (frame) frame.src = "about:blank";
+  if (sum) {
+    sum.innerHTML = "";
+    sum.classList.add("hidden");
+  }
+  if (modal) modal.classList.add("hidden");
 }
 
 function setAppState(stateName, iconChar, textLabel) {
@@ -133,7 +372,8 @@ function setAppState(stateName, iconChar, textLabel) {
   const textEl = document.getElementById("stateText");
   if (iconEl) iconEl.textContent = iconChar;
   if (textEl) textEl.textContent = textLabel;
-  document.getElementById("scanSweepEl").classList.toggle("hidden", stateName !== "analyzing");
+  const sweep = document.getElementById("scanSweepEl");
+  if (sweep) sweep.classList.toggle("hidden", stateName !== "analyzing");
 }
 
 function setActiveStep(stepNum) {
@@ -147,7 +387,7 @@ function setActiveStep(stepNum) {
 }
 
 // =========================================================================
-// Mandatory Patient Name & Manual Age Validation
+// Patient Validation (Name Alpha-Only, Positive Age, Diabetes < Age)
 // =========================================================================
 
 function _clearFieldError(msgElId, inputElId) {
@@ -170,15 +410,83 @@ function _setFieldError(msgElId, inputElId, msg) {
   if (inpEl) inpEl.classList.add("input-invalid");
 }
 
+function _parseStrictPositiveNumber(raw) {
+  const txt = String(raw || "").trim();
+  if (!txt) return { empty: true, valid: false, negative: false, zero: false, value: NaN };
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(txt)) {
+    return { empty: false, valid: false, negative: false, zero: false, value: NaN };
+  }
+  const num = Number(txt);
+  if (!Number.isFinite(num)) {
+    return { empty: false, valid: false, negative: false, zero: false, value: NaN };
+  }
+  if (num < 0) return { empty: false, valid: false, negative: true, zero: false, value: num };
+  if (num === 0) return { empty: false, valid: false, negative: false, zero: true, value: 0 };
+  return { empty: false, valid: true, negative: false, zero: false, value: num };
+}
+
 function onPatientFieldInput() {
+  // Requirement 5: When entering new patient details, no stale previous patient data should stay displayed
+  if (
+    currentState !== null ||
+    batchResults.length > 0 ||
+    !document.getElementById("analysisResultBox").classList.contains("hidden") ||
+    !document.getElementById("rejectBox").classList.contains("hidden")
+  ) {
+    clearScreeningResultsAndMedia(true);
+  }
+
   _clearFieldError("nameValidationMsg", "patientNameInput");
   _clearFieldError("ageValidationMsg", "ageInput");
-  _clearFieldError("ageValidationMsg", "dmInput");
+  _clearFieldError("dmValidationMsg", "dmInput");
+
+  const nameVal = (document.getElementById("patientNameInput").value || "").trim();
+  if (nameVal && !/^[A-Za-z ]+$/.test(nameVal)) {
+    _setFieldError(
+      "nameValidationMsg",
+      "patientNameInput",
+      "Patient name must contain only alphabetical letters (A–Z, a–z) and spaces. Numbers and special characters are not allowed."
+    );
+  }
+
+  const ageParsed = _parseStrictPositiveNumber(document.getElementById("ageInput").value);
+  if (!ageParsed.empty && !ageParsed.valid) {
+    if (ageParsed.negative) {
+      _setFieldError("ageValidationMsg", "ageInput", "Age cannot be negative. Please enter a positive value greater than zero.");
+    } else if (ageParsed.zero) {
+      _setFieldError("ageValidationMsg", "ageInput", "Patient age must be greater than zero.");
+    } else {
+      _setFieldError("ageValidationMsg", "ageInput", "Invalid age. Please enter a positive numerical value.");
+    }
+  }
+
+  const dmParsed = _parseStrictPositiveNumber(document.getElementById("dmInput").value);
+  if (!dmParsed.empty) {
+    if (!dmParsed.valid) {
+      if (dmParsed.negative) {
+        _setFieldError("dmValidationMsg", "dmInput", "Diabetes duration cannot be negative. Please enter a value greater than zero.");
+      } else if (dmParsed.zero) {
+        _setFieldError("dmValidationMsg", "dmInput", "Diabetes duration must be greater than zero.");
+      } else {
+        _setFieldError("dmValidationMsg", "dmInput", "Invalid diabetes duration. Please enter a positive numerical value.");
+      }
+    } else if (ageParsed.valid && dmParsed.value >= ageParsed.value) {
+      _setFieldError(
+        "dmValidationMsg",
+        "dmInput",
+        `Diabetes duration (${dmParsed.value} yrs) must be strictly less than the patient's age (${ageParsed.value} yrs).`
+      );
+    }
+  }
+
   if (registrationVerified) {
-    const nameVal = (document.getElementById("patientNameInput").value || "").trim();
-    const ageRaw = (document.getElementById("ageInput").value || "").trim();
-    const ageOk = /^\d+$/.test(ageRaw) && Number(ageRaw) >= 1 && Number(ageRaw) <= 120;
-    if (!nameVal || !ageOk) {
+    const allOk =
+      Boolean(nameVal) &&
+      /^[A-Za-z ]+$/.test(nameVal) &&
+      ageParsed.valid &&
+      dmParsed.valid &&
+      dmParsed.value < ageParsed.value;
+    if (!allOk) {
       setRegistrationLock(false);
     }
   }
@@ -196,68 +504,96 @@ function setRegistrationLock(unlocked) {
 function validatePatientRegistration(showFeedback = true) {
   _clearFieldError("nameValidationMsg", "patientNameInput");
   _clearFieldError("ageValidationMsg", "ageInput");
+  _clearFieldError("dmValidationMsg", "dmInput");
 
-  const nameVal = (document.getElementById("patientNameInput").value || "").trim();
+  const nameEl = document.getElementById("patientNameInput");
+  const ageEl = document.getElementById("ageInput");
+  const dmEl = document.getElementById("dmInput");
+
+  const nameVal = (nameEl.value || "").trim();
   if (!nameVal) {
     if (showFeedback) {
       _setFieldError("nameValidationMsg", "patientNameInput", "Please enter the patient's name to continue.");
-      document.getElementById("patientNameInput").focus();
+      nameEl.focus();
       showToast("Please enter the patient's name to continue.", "⚠");
     }
     setRegistrationLock(false);
     return false;
   }
 
-  const ageRaw = (document.getElementById("ageInput").value || "").trim();
-  if (!ageRaw) {
+  if (!/^[A-Za-z ]+$/.test(nameVal)) {
     if (showFeedback) {
-      _setFieldError("ageValidationMsg", "ageInput", "Please enter the patient's age manually (1–120 years).");
-      document.getElementById("ageInput").focus();
-      showToast("Please enter a valid patient age.", "⚠");
+      _setFieldError(
+        "nameValidationMsg",
+        "patientNameInput",
+        "Patient name must contain only alphabetical letters (A–Z, a–z) and spaces. Numbers and special characters are not allowed."
+      );
+      nameEl.focus();
+      showToast("Patient name must contain only letters and spaces.", "⚠");
     }
     setRegistrationLock(false);
     return false;
   }
 
-  if (!/^-?\d+(\.\d+)?$/.test(ageRaw)) {
+  const ageParsed = _parseStrictPositiveNumber(ageEl.value);
+  if (ageParsed.empty) {
     if (showFeedback) {
-      _setFieldError("ageValidationMsg", "ageInput", "Invalid age. Please enter a valid numerical age (1–120).");
-      document.getElementById("ageInput").focus();
+      _setFieldError("ageValidationMsg", "ageInput", "Please enter the patient's age.");
+      ageEl.focus();
+      showToast("Please enter the patient's age.", "⚠");
+    }
+    setRegistrationLock(false);
+    return false;
+  }
+  if (!ageParsed.valid) {
+    const errMsg = ageParsed.negative
+      ? "Age cannot be negative. Please enter a positive value greater than zero."
+      : ageParsed.zero
+        ? "Patient age must be greater than zero."
+        : "Invalid age. Please enter a valid positive numerical value.";
+    if (showFeedback) {
+      _setFieldError("ageValidationMsg", "ageInput", errMsg);
+      ageEl.focus();
+      showToast(errMsg, "⚠");
     }
     setRegistrationLock(false);
     return false;
   }
 
-  const ageNum = Number(ageRaw);
-  if (ageNum < 0) {
+  const dmParsed = _parseStrictPositiveNumber(dmEl.value);
+  if (dmParsed.empty) {
     if (showFeedback) {
-      _setFieldError("ageValidationMsg", "ageInput", "Age cannot be negative. Please enter a valid numerical age (1–120).");
-      document.getElementById("ageInput").focus();
-      showToast("Age cannot be negative.", "⚠");
+      _setFieldError("dmValidationMsg", "dmInput", "Please enter the patient's diabetes duration (in years).");
+      dmEl.focus();
+      showToast("Please enter diabetes duration (greater than zero).", "⚠");
+    }
+    setRegistrationLock(false);
+    return false;
+  }
+  if (!dmParsed.valid) {
+    const dmErr = dmParsed.negative
+      ? "Diabetes duration cannot be negative. Please enter a value greater than zero."
+      : dmParsed.zero
+        ? "Diabetes duration must be greater than zero."
+        : "Invalid diabetes duration. Please enter a positive numerical value.";
+    if (showFeedback) {
+      _setFieldError("dmValidationMsg", "dmInput", dmErr);
+      dmEl.focus();
+      showToast(dmErr, "⚠");
     }
     setRegistrationLock(false);
     return false;
   }
 
-  if (!Number.isInteger(ageNum) || ageNum < 1 || ageNum > 120) {
+  if (dmParsed.value >= ageParsed.value) {
+    const condMsg = `Diabetes duration (${dmParsed.value} yrs) must be strictly less than the patient's age (${ageParsed.value} yrs).`;
     if (showFeedback) {
-      _setFieldError("ageValidationMsg", "ageInput", "Please enter a valid whole-number age between 1 and 120 years.");
-      document.getElementById("ageInput").focus();
+      _setFieldError("dmValidationMsg", "dmInput", condMsg);
+      dmEl.focus();
+      showToast(condMsg, "⚠");
     }
     setRegistrationLock(false);
     return false;
-  }
-
-  const dmRaw = (document.getElementById("dmInput").value || "").trim();
-  if (dmRaw) {
-    if (!/^-?\d+(\.\d+)?$/.test(dmRaw) || Number(dmRaw) < 0 || Number(dmRaw) > 90) {
-      if (showFeedback) {
-        _setFieldError("ageValidationMsg", "dmInput", "Diabetes duration must be a non-negative number (0–90 years).");
-        document.getElementById("dmInput").focus();
-      }
-      setRegistrationLock(false);
-      return false;
-    }
   }
 
   setRegistrationLock(true);
@@ -278,6 +614,9 @@ function proceedFromPatientStep() {
 // =========================================================================
 
 function getSelectedPhcText() {
+  if (userGpsCoords && userGpsCoords.label) {
+    return userGpsCoords.label;
+  }
   const custom = (document.getElementById("phcCustomInput").value || "").trim();
   if (custom) return custom;
   const sel = document.getElementById("phcSelect");
@@ -287,13 +626,15 @@ function getSelectedPhcText() {
 function getPatientMeta() {
   const customPhc = (document.getElementById("phcCustomInput").value || "").trim();
   const selPhc = document.getElementById("phcSelect").value || "phc_yelahanka";
-  const dmRaw = (document.getElementById("dmInput").value || "").trim();
+  const nameClean = (document.getElementById("patientNameInput").value || "").trim().replace(/\s+/g, " ");
+  const ageVal = Number((document.getElementById("ageInput").value || "").trim());
+  const dmVal = Number((document.getElementById("dmInput").value || "").trim());
   const meta = {
-    patientName: (document.getElementById("patientNameInput").value || "").trim(),
-    patientId: (document.getElementById("patientIdInput").value || "").trim() || "PHC-2026-001",
-    age: Number((document.getElementById("ageInput").value || "").trim()),
-    diabetesYears: dmRaw ? Math.max(0, Number(dmRaw)) : 0,
-    phcId: customPhc ? "" : selPhc,
+    patientName: nameClean,
+    patientId: (document.getElementById("patientIdInput").value || "").trim(),
+    age: ageVal,
+    diabetesYears: dmVal,
+    phcId: (customPhc || userGpsCoords) ? "" : selPhc,
     phcLocation: getSelectedPhcText(),
     language: activeLang
   };
@@ -307,55 +648,199 @@ function getPatientMeta() {
   return meta;
 }
 
+function _setGpsStatus(mode, text) {
+  const clearBtn = document.getElementById("clearGpsBtn");
+  if (clearBtn) clearBtn.classList.toggle("hidden", mode !== "active");
+
+  ["gpsStatusText", "specGpsStatusText"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove("hidden", "gps-active", "gps-error", "gps-loading");
+    if (!text) {
+      el.textContent = "";
+      el.classList.add("hidden");
+      return;
+    }
+    el.textContent = text;
+    if (mode === "active") el.classList.add("gps-active");
+    else if (mode === "error") el.classList.add("gps-error");
+    else if (mode === "loading") el.classList.add("gps-loading");
+  });
+}
+
+function clearGpsOverride() {
+  userGpsCoords = null;
+  _setGpsStatus("", "");
+  if (currentState || !document.getElementById("specialistsView").classList.contains("hidden")) {
+    refreshNearbyOphthalmologists(false);
+    if (!document.getElementById("specialistsView").classList.contains("hidden")) {
+      searchSpecialistsTab(false);
+    }
+  }
+}
+
 function onPhcSelectionChange() {
   userGpsCoords = null;
-  document.getElementById("gpsStatusText").textContent = "";
+  _setGpsStatus("", "");
   const specSel = document.getElementById("specPhcSelect");
   if (specSel) specSel.value = document.getElementById("phcSelect").value;
   if (currentState) refreshNearbyOphthalmologists(false);
 }
 
+function onCustomPhcInput() {
+  if ((document.getElementById("phcCustomInput").value || "").trim()) {
+    userGpsCoords = null;
+    _setGpsStatus("", "");
+  }
+}
+
 function syncPhcFromSpecialistsTab() {
   userGpsCoords = null;
+  _setGpsStatus("", "");
   const val = document.getElementById("specPhcSelect").value;
   document.getElementById("phcSelect").value = val;
   searchSpecialistsTab(false);
 }
 
-function useBrowserGps() {
+async function _autoDetectGpsIfPermitted() {
+  if (matlabComponent || userGpsCoords) return;
+  if (!("geolocation" in navigator) || !navigator.permissions || !navigator.permissions.query) return;
+  try {
+    const status = await navigator.permissions.query({ name: "geolocation" });
+    if (status && status.state === "granted") {
+      useBrowserGps(true);
+    }
+  } catch (_) {}
+}
+
+function _isLocationContextAllowed() {
+  const h = window.location.hostname;
+  return Boolean(window.isSecureContext || h === "localhost" || h === "127.0.0.1" || window.location.protocol === "file:");
+}
+
+function _getPositionPromise(options) {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+}
+
+async function useBrowserGps(silentMode = false) {
   if (!("geolocation" in navigator)) {
-    showToast("GPS not available in this browser — using selected PHC", "⚠");
+    const msg = "Geolocation is not supported in this browser. Please select your PHC from the dropdown or enter your town/PIN.";
+    _setGpsStatus("error", msg);
+    if (!silentMode) showToast(msg, "⚠");
     return;
   }
-  document.getElementById("gpsStatusText").textContent = "Locating GPS coordinates...";
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      userGpsCoords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-      document.getElementById("gpsStatusText").textContent =
-        `GPS Active (${userGpsCoords.lat.toFixed(3)}, ${userGpsCoords.lon.toFixed(3)})`;
-      showToast("GPS location updated for nearby specialist search", "📍");
-      refreshNearbyOphthalmologists(false);
-      if (!document.getElementById("specialistsView").classList.contains("hidden")) {
-        searchSpecialistsTab(false);
+
+  if (!_isLocationContextAllowed()) {
+    const secMsg = "GPS requires HTTPS or localhost. Open DR-Scan via localhost/HTTPS or select your PHC manually.";
+    _setGpsStatus("error", secMsg);
+    if (!silentMode) showToast(secMsg, "⚠");
+    return;
+  }
+
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      const perm = await navigator.permissions.query({ name: "geolocation" });
+      if (perm.state === "denied") {
+        const deniedMsg = "Location permission is blocked in browser settings. Enable location access for DR-Scan and retry, or choose a PHC manually.";
+        _setGpsStatus("error", deniedMsg);
+        if (!silentMode) showToast("Location permission denied in browser settings", "⚠");
+        return;
       }
-    },
-    () => {
-      document.getElementById("gpsStatusText").textContent = "GPS permission denied — using selected PHC.";
-      showToast("Using selected Hospital / PHC location instead of GPS", "🏥");
-    },
-    { timeout: 6000 }
-  );
+    } catch (_) {}
+  }
+
+  _setGpsStatus("loading", "Detecting PHC GPS coordinates...");
+
+  let pos = null;
+  try {
+    pos = await _getPositionPromise({ enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+  } catch (err1) {
+    // If permission denied, do not retry; otherwise try standard network/Wi-Fi accuracy fallback
+    if (err1 && err1.code === 1) {
+      const pMsg = "Location permission was denied. Allow location access or select your PHC from the dropdown.";
+      _setGpsStatus("error", pMsg);
+      if (!silentMode) showToast("Location permission denied — using selected PHC", "⚠");
+      return;
+    }
+    try {
+      pos = await _getPositionPromise({ enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 });
+    } catch (err2) {
+      const err = err2 || err1 || {};
+      let msg = "Unable to retrieve GPS location. Please verify device location settings or select your PHC manually.";
+      if (err.code === 1) {
+        msg = "Location permission was denied. Allow location access or select your PHC manually.";
+      } else if (err.code === 2) {
+        msg = "GPS / location services appear disabled or unavailable on this device. Enable location services or select a PHC manually.";
+      } else if (err.code === 3) {
+        msg = "Location request timed out waiting for GPS fix. Move to an open area and retry, or select a PHC manually.";
+      }
+      _setGpsStatus("error", msg);
+      if (!silentMode) showToast(msg, "⚠");
+      return;
+    }
+  }
+
+  const lat = pos.coords.latitude;
+  const lon = pos.coords.longitude;
+  const acc = Math.round(pos.coords.accuracy || 0);
+  userGpsCoords = {
+    lat,
+    lon,
+    accuracy: acc,
+    label: `GPS (${lat.toFixed(4)}, ${lon.toFixed(4)})`
+  };
+
+  // Resolve exact locality / nearest PHC name from backend
+  if (!matlabComponent) {
+    try {
+      const resp = await fetch("/api/reverse_geocode", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lat, lon, allowLiveSearch: true })
+      });
+      if (resp.ok) {
+        const geoData = await resp.json();
+        if (geoData.gps && geoData.gps.locationLabel) {
+          userGpsCoords.label = geoData.gps.locationLabel;
+          if (geoData.gps.nearestPhcId && geoData.gps.nearestPhcDistKm <= 25) {
+            const sel = document.getElementById("phcSelect");
+            const specSel = document.getElementById("specPhcSelect");
+            if (sel && Array.from(sel.options).some((o) => o.value === geoData.gps.nearestPhcId)) {
+              sel.value = geoData.gps.nearestPhcId;
+            }
+            if (specSel && Array.from(specSel.options).some((o) => o.value === geoData.gps.nearestPhcId)) {
+              specSel.value = geoData.gps.nearestPhcId;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  const customInp = document.getElementById("phcCustomInput");
+  if (customInp) customInp.value = "";
+  const accText = acc > 0 ? ` (±${acc}m)` : "";
+  _setGpsStatus("active", `📍 GPS Active: ${userGpsCoords.label}${accText}`);
+  if (!silentMode) showToast("PHC GPS location detected accurately", "📍");
+
+  refreshNearbyOphthalmologists(false);
+  if (!document.getElementById("specialistsView").classList.contains("hidden")) {
+    searchSpecialistsTab(false);
+  }
 }
 
 function refreshNearbyOphthalmologists(scrollToSection = false, allowLive = false) {
   const custom = (document.getElementById("phcCustomInput").value || "").trim();
   const payload = {
-    phcId: custom ? "" : document.getElementById("phcSelect").value,
+    phcId: (custom || userGpsCoords) ? "" : document.getElementById("phcSelect").value,
     phcLocation: getSelectedPhcText(),
     triageTier: (currentState && currentState.triageTier) ? currentState.triageTier : "NEEDS_REVIEW",
-    allowLiveSearch: Boolean(allowLive || custom)
+    allowLiveSearch: Boolean(allowLive || custom || userGpsCoords)
   };
-  if (userGpsCoords) {
+  if (userGpsCoords && !custom) {
     payload.lat = userGpsCoords.lat;
     payload.lon = userGpsCoords.lon;
   }
@@ -369,13 +854,14 @@ function searchSpecialistsTab(allowLive = true) {
   const custom = (document.getElementById("specCustomInput").value || "").trim();
   const sel = document.getElementById("specPhcSelect");
   const selText = sel && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : "";
+  const useGpsHere = Boolean(userGpsCoords && !custom);
   const payload = {
-    phcId: custom ? "" : sel.value,
-    phcLocation: custom || selText,
+    phcId: (custom || useGpsHere) ? "" : sel.value,
+    phcLocation: custom || (useGpsHere ? userGpsCoords.label : selText),
     triageTier: document.getElementById("specTriageSelect").value || "REFERABLE",
-    allowLiveSearch: Boolean(allowLive)
+    allowLiveSearch: Boolean(allowLive || useGpsHere)
   };
-  if (userGpsCoords && !custom) {
+  if (useGpsHere) {
     payload.lat = userGpsCoords.lat;
     payload.lon = userGpsCoords.lon;
   }
@@ -383,7 +869,7 @@ function searchSpecialistsTab(allowLive = true) {
 }
 
 // =========================================================================
-// Fundus Upload (Single + Multi-Image up to 5, Gated by Registration)
+// Fundus Upload & Demo Screening
 // =========================================================================
 
 function triggerUpload() {
@@ -469,6 +955,8 @@ async function processUploadedFiles(rawFiles) {
 
   batchResults = [];
   activeBatchIndex = 0;
+  selectedOphthalmologist = "";
+  sessionSavedToCamp = false;
 
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
@@ -485,10 +973,15 @@ async function processUploadedFiles(rawFiles) {
 
     const resp = await fetch("/api/upload_and_screen", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(meta)
     });
     const resData = await resp.json();
+    if (resp.status === 401) {
+      _handleUnauthorized(resData.error);
+      return;
+    }
     if (!resp.ok) {
       showToast(resData.error || "Screening failed", "⚠");
       setAppState("amber", "⚠", "Validation Error");
@@ -518,7 +1011,7 @@ function renderBatchBar() {
       ${idx + 1}. ${fname} — ${escHtml(tag)}
     </button>`;
   }).join("");
-  bar.innerHTML = `<strong style="font-size:0.79rem; color:var(--text-main);">Batch (${batchResults.length}/${maxUploadImages}):</strong> ${pills}`;
+  bar.innerHTML = `<strong style="font-size:0.79rem; color:#FFFFFF;">Batch (${batchResults.length}/${maxUploadImages}):</strong> ${pills}`;
 }
 
 function selectBatchItem(idx) {
@@ -535,6 +1028,8 @@ function runDemoCase(caseKey) {
   }
   batchResults = [];
   activeBatchIndex = 0;
+  selectedOphthalmologist = "";
+  sessionSavedToCamp = false;
   renderBatchBar();
 
   document.getElementById("uploadDropzone").classList.remove("is-uploaded");
@@ -552,7 +1047,111 @@ function runDemoCase(caseKey) {
 }
 
 // =========================================================================
-// Voice, Camp Save & PDF Actions
+// Dashboard Reset / Auto-Refresh After Report Generation
+// =========================================================================
+
+function clearScreeningResultsAndMedia(keepInputs = false) {
+  currentState = null;
+  batchResults = [];
+  activeBatchIndex = 0;
+  selectedOphthalmologist = "";
+  sessionSavedToCamp = false;
+
+  const bar = document.getElementById("batchQueueBar");
+  if (bar) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+  }
+
+  document.getElementById("analysisResultBox").classList.add("hidden");
+  document.getElementById("rejectBox").classList.add("hidden");
+  document.getElementById("emptyStateBox").classList.remove("hidden");
+
+  // Clear uploaded files & media previews
+  const fileInp = document.getElementById("browserFileInput");
+  if (fileInp) fileInp.value = "";
+  document.getElementById("uploadDropzone").classList.remove("is-uploaded");
+  document.getElementById("uploadZoneTitle").textContent = "Upload Retinal Fundus Image(s)";
+  document.getElementById("uploadZoneSub").textContent =
+    `Click or drag & drop up to ${maxUploadImages} images at once (PNG, JPG, BMP, TIFF)`;
+  document.getElementById("uploadConfirmBox").classList.add("hidden");
+  document.getElementById("uploadThumbImg").removeAttribute("src");
+  document.getElementById("uploadedFileMeta").textContent = "";
+  document.getElementById("step1Label").textContent = "Upload Fundus";
+
+  // Clear result images, metrics, ophthalmologists, notes & voice
+  ["origImgEl", "overlayBaseImgEl", "overlayHeatImgEl", "rejectPreviewImg"].forEach((id) => {
+    const img = document.getElementById(id);
+    if (img) img.removeAttribute("src");
+  });
+  ["patientMetaStrip", "rejectPatientStrip", "qualityLesionPills", "confBarsContainer", "screeningOphGrid", "rejectOphList"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = "";
+  });
+  ["selectedOphBanner", "reviewFlagsText", "triageSubline", "inlineUrgencyText", "inlineGuidanceText", "localizedAdviceText", "actionStatusText", "rejectReasonsText", "rejectAdviceText"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = "";
+  });
+  document.getElementById("confBigText").textContent = "--%";
+  document.getElementById("clinicianComment").value = "";
+  document.getElementById("clinicianDecision").selectedIndex = 0;
+
+  if (!matlabComponent && "speechSynthesis" in window) {
+    try { window.speechSynthesis.cancel(); } catch (_) {}
+  }
+  const audioEl = document.getElementById("offlineAudioEl");
+  if (audioEl) {
+    audioEl.pause();
+    audioEl.removeAttribute("src");
+  }
+  const waveEl = document.getElementById("soundWaveEl");
+  if (waveEl) waveEl.classList.remove("playing");
+
+  if (!keepInputs) {
+    document.getElementById("patientNameInput").value = "";
+    document.getElementById("patientIdInput").value = "";
+    document.getElementById("ageInput").value = "";
+    document.getElementById("dmInput").value = "";
+    _clearFieldError("nameValidationMsg", "patientNameInput");
+    _clearFieldError("ageValidationMsg", "ageInput");
+    _clearFieldError("dmValidationMsg", "dmInput");
+  }
+}
+
+function resetScreeningDashboard(notifyBackend = true, keepGps = true) {
+  clearScreeningResultsAndMedia(false);
+  if (!keepGps) {
+    userGpsCoords = null;
+    _setGpsStatus("", "");
+  }
+  setRegistrationLock(false);
+  setActiveStep(1);
+  setAppState("idle", "●", "Ready for Next Patient");
+
+  if (notifyBackend && !matlabComponent && isAuthenticated) {
+    fetch("/api/reset_session", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: "{}"
+    }).catch(() => {});
+  }
+}
+
+function _clearCampViewData() {
+  const ids = ["kpiTotal", "kpiReferable", "kpiReview", "kpiNotRef"];
+  ids.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = "0";
+  });
+  const barBox = document.getElementById("campGradeBars");
+  if (barBox) barBox.innerHTML = "";
+  const tbody = document.getElementById("campTableBody");
+  if (tbody) tbody.innerHTML = '<tr><td colspan="12" style="color:var(--text-muted);">No records saved yet.</td></tr>';
+}
+
+// =========================================================================
+// Voice, Camp Save & PDF Report Generation (with Auto-Refresh)
 // =========================================================================
 
 function changeLanguage(langCode) {
@@ -599,24 +1198,95 @@ function playVoiceClip() {
   }
 }
 
-function saveCurrentToCamp() {
-  sendToBackend("save_camp_record", {
-    sessionId: currentState ? (currentState.sessionId || "") : "",
+async function saveCurrentToCamp(silent = false, extraPdfUrl = "") {
+  if (!currentState) return null;
+  const payload = {
+    sessionId: currentState.sessionId || "",
     clinicianStatus: document.getElementById("clinicianDecision").value,
     clinicianComment: document.getElementById("clinicianComment").value,
-    recommendedOphthalmologist: selectedOphthalmologist
-  });
+    recommendedOphthalmologist: selectedOphthalmologist,
+    pdfUrl: extraPdfUrl || ""
+  };
+  if (matlabComponent) {
+    sendToBackend("save_camp_record", payload);
+    sessionSavedToCamp = true;
+    return null;
+  }
+  try {
+    const resp = await fetch("/api/save_camp_record", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      _handleUnauthorized(data.error);
+      return null;
+    }
+    if (!resp.ok) {
+      if (!silent) showToast(data.error || "Unable to save record", "⚠");
+      return null;
+    }
+    sessionSavedToCamp = true;
+    if (!silent) {
+      handleBackendPayload(data);
+    } else if (data.campSummary) {
+      renderCampSummary(data.campSummary);
+    }
+    return data;
+  } catch (err) {
+    if (!silent) showToast("Error saving camp record", "⚠");
+    return null;
+  }
 }
 
-function generatePdfReport() {
+async function generatePdfReport() {
+  if (!currentState) {
+    showToast("Please screen a gradable retinal image first.", "⚠");
+    return;
+  }
   setActiveStep(5);
-  sendToBackend("generate_pdf", {
-    sessionId: currentState ? (currentState.sessionId || "") : "",
+  const payload = {
+    sessionId: currentState.sessionId || "",
     overlayMode: activeOverlayMode,
     clinicianStatus: document.getElementById("clinicianDecision").value,
     clinicianComment: document.getElementById("clinicianComment").value,
     recommendedOphthalmologist: selectedOphthalmologist
-  });
+  };
+
+  if (matlabComponent) {
+    if (!sessionSavedToCamp) await saveCurrentToCamp(true);
+    sendToBackend("generate_pdf", payload);
+    return;
+  }
+
+  try {
+    const resp = await fetch("/api/generate_pdf", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (resp.status === 401) {
+      _handleUnauthorized(data.error);
+      return;
+    }
+    if (!resp.ok) {
+      showToast(data.error || "PDF generation failed", "⚠");
+      return;
+    }
+
+    // Ensure patient record is preserved in History before resetting dashboard
+    if (!sessionSavedToCamp) {
+      await saveCurrentToCamp(true, data.pdfUrl || "");
+    }
+
+    handleBackendPayload(data);
+  } catch (err) {
+    showToast("Failed to generate report", "⚠");
+  }
 }
 
 function refreshCampSummary() {
@@ -660,6 +1330,13 @@ function updateOverlayOpacity(val) {
 
 function handleBackendPayload(data) {
   if (!data) return;
+
+  if (typeof data.authenticated === "boolean") {
+    isAuthenticated = data.authenticated;
+    currentWorker = data.worker || null;
+    _syncAuthChrome();
+  }
+
   if (data.kind === "cancelled") {
     setAppState("idle", "●", "Ready • Upload Cancelled");
     setActiveStep(2);
@@ -672,9 +1349,13 @@ function handleBackendPayload(data) {
   if (data.phcPresets && Array.isArray(data.phcPresets)) {
     populatePhcSelects(data.phcPresets);
   }
+  if (isAuthenticated && currentWorker) {
+    _applyWorkerDefaultPhc();
+  }
 
   if (data.kind === "screening_result") {
     currentState = data;
+    sessionSavedToCamp = false;
     document.getElementById("emptyStateBox").classList.add("hidden");
     document.getElementById("actionStatusText").textContent = "";
 
@@ -683,6 +1364,7 @@ function handleBackendPayload(data) {
       <span>Patient: <strong>${escHtml(data.patientName || "")}</strong></span>
       <span>ID: <strong>${escHtml(data.patientId || "--")}</strong></span>
       <span>Age: <strong>${escHtml(data.age || "--")} yrs</strong></span>
+      <span>Diabetes: <strong>${escHtml(data.diabetesYears || "--")} yrs</strong></span>
       <span>PHC: <strong>${escHtml(data.phcLocation || "--")}</strong></span>
     `;
 
@@ -766,7 +1448,7 @@ function handleBackendPayload(data) {
   }
 
   if (data.kind === "ophthalmologist_selected") {
-    showToast(`Selected referral: ${data.recommendedOphthalmologist}`, "🏥");
+    showToast(`Selected eye specialist: ${data.recommendedOphthalmologist}`, "🏥");
   }
 
   if (data.kind === "voice_clip") {
@@ -777,23 +1459,40 @@ function handleBackendPayload(data) {
   }
 
   if (data.kind === "camp_saved") {
-    document.getElementById("actionStatusText").textContent = "✓ Saved patient & referral record to camp log.";
-    showToast("Saved screening record to camp log", "✓");
+    sessionSavedToCamp = true;
+    document.getElementById("actionStatusText").textContent = "✓ Saved patient record to screening history.";
+    showToast("Saved patient screening record to history", "✓");
     if (data.campSummary) renderCampSummary(data.campSummary);
   }
 
   if (data.kind === "pdf_generated") {
-    setActiveStep(5);
-    const statusEl = document.getElementById("actionStatusText");
-    if (data.pdfUrl) {
-      statusEl.innerHTML = `✓ 1-Page PDF Ready: <a href="${data.pdfUrl}" target="_blank" download style="color:var(--blue); text-decoration:underline;">Open / Download PDF Report</a>`;
-      window.open(data.pdfUrl, "_blank");
-    } else {
-      statusEl.textContent = `✓ 1-Page PDF saved: ${data.pdfPath}`;
+    const sumEl = document.getElementById("pdfModalSummary");
+    if (sumEl && currentState) {
+      sumEl.innerHTML = `
+        <span>Patient: <strong>${escHtml(currentState.patientName || "")}</strong></span>
+        <span>ID: <strong>${escHtml(currentState.patientId || "--")}</strong></span>
+        <span>Age / Diabetes: <strong>${escHtml(currentState.age)} / ${escHtml(currentState.diabetesYears)} yrs</strong></span>
+        <span>Grade: <strong>${escHtml(currentState.gradeName || "")} (${((currentState.confidence || 0) * 100).toFixed(1)}%)</strong></span>
+        <span>Triage: <strong>${escHtml(currentState.triageLabel || "")}</strong></span>
+      `;
+      sumEl.classList.remove("hidden");
     }
+    if (data.pdfUrl) {
+      const dl = document.getElementById("pdfDownloadLink");
+      const openLink = document.getElementById("pdfOpenTabLink");
+      const frame = document.getElementById("pdfPreviewFrame");
+      if (dl) dl.href = data.pdfUrl;
+      if (openLink) openLink.href = data.pdfUrl;
+      if (frame) frame.src = data.pdfUrl;
+      document.getElementById("pdfPreviewModal").classList.remove("hidden");
+    }
+    // Requirement 5: Automatically reset the active dashboard for the next patient
+    // once report generation completes (preserving saved history & PDF files).
+    resetScreeningDashboard(true, true);
+    showToast("Report generated & saved! Dashboard reset for next patient.", "✓");
   }
 
-  if (data.kind === "camp_summary" && data.campSummary) {
+  if (data.campSummary) {
     renderCampSummary(data.campSummary);
   }
 }
@@ -838,7 +1537,7 @@ function renderOphthalmologists(ophData, containerId, originTagId) {
   }
   const selBanner = document.getElementById("selectedOphBanner");
   if (selBanner && selectedOphthalmologist) {
-    selBanner.textContent = `Selected for Referral & PDF: ${selectedOphthalmologist}`;
+    selBanner.textContent = `Selected Eye Specialist for Report: ${selectedOphthalmologist}`;
   }
 
   container.innerHTML = list.map((o) => {
@@ -861,7 +1560,7 @@ function renderOphthalmologists(ophData, containerId, originTagId) {
         </div>
         <div class="oph-actions">
           <button class="btn ${isSel ? "btn-soft" : "btn-primary"} btn-sm" onclick='chooseOphthalmologist(${JSON.stringify(labelStr)})'>
-            ${isSel ? "✓ Selected" : "Select for Referral"}
+            ${isSel ? "✓ Selected" : "Select Centre"}
           </button>
           <a class="btn btn-secondary btn-sm" href="${escHtml(o.mapsUrl)}" target="_blank" rel="noopener">Directions ↗</a>
         </div>
@@ -939,7 +1638,7 @@ function renderFiveStageConfidence(probs, activeGrade, lowConfidence) {
 }
 
 // =========================================================================
-// Camp Summary Rendering
+// Camp Summary / History Rendering
 // =========================================================================
 
 function renderCampSummary(summary) {
@@ -968,21 +1667,28 @@ function renderCampSummary(summary) {
   const tbody = document.getElementById("campTableBody");
   const recs = summary.recentRecords || [];
   if (!Array.isArray(recs) || recs.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="10" style="color:var(--text-muted);">No records saved yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="12" style="color:var(--text-muted);">No records saved yet.</td></tr>';
     return;
   }
-  tbody.innerHTML = recs.map((r) => `
-    <tr>
-      <td><strong class="table-patient-name">${escHtml(r.patientName || "Not Provided")}</strong></td>
-      <td>${escHtml(r.patientId)}</td>
-      <td>${escHtml(r.age || "--")}</td>
-      <td>${escHtml(r.phcLocation || "--")}</td>
-      <td>${escHtml(r.qualityStatus)}</td>
-      <td>${escHtml(r.gradeName)}</td>
-      <td>${((r.confidence || 0) * 100).toFixed(1)}%</td>
-      <td>${escHtml(r.triageTier)}</td>
-      <td>${escHtml(r.recommendedOphthalmologist || "--")}</td>
-      <td>${escHtml(r.clinicianStatus)}</td>
-    </tr>
-  `).join("");
+  tbody.innerHTML = recs.map((r) => {
+    const pdfCell = r.pdfUrl
+      ? `<a class="btn btn-secondary btn-sm" href="${escHtml(r.pdfUrl)}" target="_blank" rel="noopener">PDF ↗</a>`
+      : `<span style="color:var(--text-muted);">--</span>`;
+    return `
+      <tr>
+        <td><strong class="table-patient-name">${escHtml(r.patientName || "Not Provided")}</strong></td>
+        <td>${escHtml(r.patientId)}</td>
+        <td>${escHtml(r.age ?? "--")}</td>
+        <td>${escHtml(r.diabetesYears ?? "--")}</td>
+        <td>${escHtml(r.phcLocation || "--")}</td>
+        <td>${escHtml(r.qualityStatus)}</td>
+        <td>${escHtml(r.gradeName)}</td>
+        <td>${((r.confidence || 0) * 100).toFixed(1)}%</td>
+        <td>${escHtml(r.triageTier)}</td>
+        <td>${escHtml(r.recommendedOphthalmologist || "--")}</td>
+        <td>${escHtml(r.clinicianStatus)}</td>
+        <td>${pdfCell}</td>
+      </tr>
+    `;
+  }).join("");
 }

@@ -4,11 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Inside the Retina — Diabetic Retinopathy Screening</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2305133A'/%3E%3Cpath d='M4 16c3.5-5.5 7.5-8 12-8s8.5 2.5 12 8c-3.5 5.5-7.5 8-12 8s-8.5-2.5-12-8Z' fill='none' stroke='%2338BDF8' stroke-width='2.2'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23A855F7'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="css/theme_retina.css" />
 </head>
 <body data-state="idle" class="on-welcome">
+  <!-- Deep Dark-Blue Atmospheric Layers + Eye Watermark -->
   <div class="retina-bg" aria-hidden="true"></div>
-  <div class="retina-ref-photo" aria-hidden="true"></div>
+  <div class="eye-watermark-bg" aria-hidden="true"></div>
   <div class="retina-grid-overlay" aria-hidden="true"></div>
 
   <svg class="vessel-backdrop" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -21,14 +23,14 @@
     </g>
   </svg>
 
-  <!-- Floating Upload / Action Toast -->
+  <!-- Floating Toast Notification -->
   <div id="toastBanner" class="toast-banner hidden" role="status" aria-live="polite">
     <span id="toastIcon">✓</span>
-    <span id="toastText">Uploaded</span>
+    <span id="toastText">Ready</span>
   </div>
 
   <div class="app-shell">
-    <!-- Top Glass Bar (Every item navigates to a view) -->
+    <!-- Top Glass Bar -->
     <header class="top-bar">
       <div class="brand">
         <div class="brand-badge" id="brandIcon">
@@ -50,22 +52,42 @@
           <button class="tab-btn" id="tabSpecialistsBtn" onclick="switchMainTab('specialists')">Nearby Specialists</button>
           <button class="tab-btn" id="tabCampBtn" onclick="switchMainTab('camp')">Camp Summary</button>
         </nav>
+
+        <!-- Auth Controls -->
+        <div id="guestAuthButtons" class="auth-header-actions">
+          <button class="btn btn-primary btn-sm" id="headerPhcLoginBtn" onclick="openAuthView('phc')">
+            PHC Worker Login
+          </button>
+        </div>
+        <div id="workerSessionControls" class="auth-header-actions hidden">
+          <span class="worker-session-pill" id="workerSessionBadge">
+            <span class="worker-dot"></span>
+            <span id="workerSessionName">PHC Worker</span>
+          </span>
+          <button class="btn btn-secondary btn-sm" id="logoutBtn" onclick="logoutPhcWorker()">
+            Logout
+          </button>
+        </div>
       </div>
     </header>
 
-    <!-- WELCOME HERO VIEW -->
+    <!-- =====================================================================
+         WELCOME HERO VIEW (Original content + Eye Watermark Background)
+         ===================================================================== -->
     <section id="welcomeView" class="welcome-hero">
+      <div class="welcome-eye-watermark" aria-hidden="true"></div>
+
       <div class="welcome-grid">
-        <div>
+        <div class="hero-copy">
           <h2 class="welcome-title">
             Diabetic Retinopathy <span class="gradient-word">Screening</span>
           </h2>
           <div class="welcome-tagline">Early Detection. Clearer Vision. Healthier Tomorrow.</div>
-          <div style="display:flex; gap:12px; flex-wrap:wrap; margin-top:26px;">
-            <button class="btn btn-primary" onclick="enterScreening()">
+          <div class="hero-cta-row">
+            <button class="btn btn-primary" id="startScreeningBtn" onclick="enterScreening()">
               Start Screening →
             </button>
-            <button class="btn btn-secondary" onclick="switchMainTab('specialists')">
+            <button class="btn btn-secondary" id="nearbyOphHomeBtn" onclick="switchMainTab('specialists')">
               Nearby Ophthalmologists
             </button>
           </div>
@@ -77,7 +99,7 @@
         <div class="eye-hero" aria-hidden="true">
           <div class="scan-ring"></div>
           <div class="scan-ring-inner"></div>
-          <svg width="210" height="210" viewBox="0 0 210 210">
+          <svg width="220" height="220" viewBox="0 0 210 210">
             <defs>
               <radialGradient id="retinaGrad" cx="42%" cy="45%" r="55%">
                 <stop offset="0%" stop-color="#FFE6C7"/>
@@ -85,7 +107,7 @@
                 <stop offset="100%" stop-color="#B91C1C"/>
               </radialGradient>
             </defs>
-            <circle cx="105" cy="105" r="82" fill="url(#retinaGrad)" stroke="#0284C7" stroke-width="4"/>
+            <circle cx="105" cy="105" r="82" fill="url(#retinaGrad)" stroke="#38BDF8" stroke-width="4"/>
             <circle cx="72" cy="102" r="15" fill="#FEF08A" opacity="0.92"/>
             <path d="M72,102 Q105,65 152,72 M72,102 Q112,138 158,132 M72,102 Q92,50 115,34 M72,102 Q90,152 118,174"
                   stroke="#7F1D1D" stroke-width="2.4" fill="none" stroke-linecap="round" opacity="0.72"/>
@@ -106,7 +128,98 @@
       </div>
     </section>
 
-    <!-- MAIN SCREENING WORKSPACE -->
+    <!-- =====================================================================
+         AUTHENTICATION VIEW (Dedicated PHC Worker Login Portal)
+         ===================================================================== -->
+    <section id="loginView" class="auth-portal-wrap hidden">
+      <div class="card auth-portal-card">
+        <div class="auth-portal-head">
+          <span class="section-tag">Secure Healthcare Portal</span>
+          <h2>Sign In to <span class="gradient-word">DR-Scan</span></h2>
+          <p>Select your access mode below. Patient screening, retinal history, and clinical reports are restricted to authenticated PHC Workers.</p>
+        </div>
+
+        <!-- Portal Role Switcher (Separate PHC Worker Login Option) -->
+        <div class="auth-role-tabs" role="tablist" aria-label="Authentication Options">
+          <button type="button" class="auth-role-btn active" id="authRolePhcBtn" onclick="selectAuthOption('phc')">
+            <strong>PHC Worker Login</strong>
+            <span>Authorized clinical staff &amp; screeners</span>
+          </button>
+          <button type="button" class="auth-role-btn" id="authRoleGuestBtn" onclick="selectAuthOption('guest')">
+            <strong>Public Eye Care Guest</strong>
+            <span>Hospital directory only (no patient access)</span>
+          </button>
+        </div>
+
+        <div id="authNoticeBox" class="auth-notice hidden"></div>
+
+        <!-- PHC Worker Login Form -->
+        <form id="phcLoginForm" class="auth-form" onsubmit="submitPhcLogin(event)" novalidate>
+          <div class="form-row">
+            <label for="loginUsernameInput">PHC Worker Username</label>
+            <input
+              class="input-ctrl"
+              id="loginUsernameInput"
+              type="text"
+              autocomplete="username"
+              placeholder="Enter your designated PHC username"
+              oninput="clearLoginError()"
+              required
+            />
+          </div>
+          <div class="form-row">
+            <label for="loginPasswordInput">Password</label>
+            <div class="password-input-wrap">
+              <input
+                class="input-ctrl"
+                id="loginPasswordInput"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Enter your password"
+                oninput="clearLoginError()"
+                required
+              />
+              <button type="button" class="pw-toggle-btn" id="togglePwBtn" onclick="togglePasswordVisibility()" aria-label="Toggle password visibility">
+                Show
+              </button>
+            </div>
+          </div>
+
+          <div id="loginErrorBox" class="field-error hidden" role="alert"></div>
+
+          <div class="auth-form-actions">
+            <button type="submit" class="btn btn-primary" id="loginSubmitBtn" style="flex:1;">
+              Sign In to PHC Dashboard →
+            </button>
+            <button type="button" class="btn btn-secondary" onclick="goHome()">
+              Back Home
+            </button>
+          </div>
+        </form>
+
+        <!-- Guest / Public Info Panel -->
+        <div id="guestPortalPanel" class="guest-portal-panel hidden">
+          <div class="sub-card" style="margin-bottom:14px;">
+            <h4 style="margin:0 0 6px; color:#FFFFFF;">Public Eye Care Information</h4>
+            <p style="margin:0; font-size:0.86rem; color:var(--text-soft); line-height:1.5;">
+              For patient privacy and clinical safety, guest access cannot view patient screening records, upload diagnostic retinal scans, or open the PHC Screening Dashboard.
+            </p>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary" style="flex:1;" onclick="openPublicSpecialists()">
+              Browse Public Eye Care Directory →
+            </button>
+            <button type="button" class="btn btn-secondary" onclick="selectAuthOption('phc')">
+              Switch to PHC Worker Login
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         MAIN PHC SCREENING WORKSPACE (Authenticated PHC Workers Only)
+         ===================================================================== -->
     <main id="screeningView" class="hidden">
       <!-- 5-Step Progress Flow -->
       <div class="stepper" id="flowStepper">
@@ -127,25 +240,59 @@
               <span class="section-tag" id="regStatusTag">Mandatory</span>
             </div>
             <div class="form-row">
-              <label for="patientNameInput">Patient Full Name <span style="color:#BE123C;">*</span></label>
-              <input class="input-ctrl" id="patientNameInput" required placeholder="Enter patient's full name" oninput="onPatientFieldInput()" />
+              <label for="patientNameInput">Patient Full Name <span class="req-star">*</span></label>
+              <input
+                class="input-ctrl"
+                id="patientNameInput"
+                type="text"
+                autocomplete="off"
+                required
+                placeholder="Alphabetical letters only (A–Z, spaces)"
+                oninput="onPatientFieldInput()"
+              />
               <div id="nameValidationMsg" class="field-error hidden"></div>
             </div>
             <div class="form-row">
               <label for="patientIdInput">Patient ID</label>
-              <input class="input-ctrl" id="patientIdInput" value="PHC-2026-001" oninput="onPatientFieldInput()" />
+              <input
+                class="input-ctrl"
+                id="patientIdInput"
+                type="text"
+                autocomplete="off"
+                placeholder="Optional (auto-assigned if blank)"
+                oninput="onPatientFieldInput()"
+              />
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <div class="two-col-inputs">
               <div class="form-row">
-                <label for="ageInput">Age (yrs) <span style="color:#BE123C;">*</span></label>
-                <input class="input-ctrl" id="ageInput" type="text" inputmode="numeric" autocomplete="off" required placeholder="Enter age (1-120)" oninput="onPatientFieldInput()" />
+                <label for="ageInput">Age (yrs) <span class="req-star">*</span></label>
+                <input
+                  class="input-ctrl"
+                  id="ageInput"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  required
+                  placeholder="Positive value > 0"
+                  oninput="onPatientFieldInput()"
+                />
               </div>
               <div class="form-row">
-                <label for="dmInput">Diabetes (yrs)</label>
-                <input class="input-ctrl" id="dmInput" type="text" inputmode="numeric" autocomplete="off" placeholder="Optional" oninput="onPatientFieldInput()" />
+                <label for="dmInput">Diabetes (yrs) <span class="req-star">*</span></label>
+                <input
+                  class="input-ctrl"
+                  id="dmInput"
+                  type="text"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  required
+                  placeholder="> 0 and < Age"
+                  oninput="onPatientFieldInput()"
+                />
               </div>
             </div>
             <div id="ageValidationMsg" class="field-error hidden" style="margin-bottom:8px;"></div>
+            <div id="dmValidationMsg" class="field-error hidden" style="margin-bottom:8px;"></div>
             <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">
               <span id="regDoneBadge" class="reg-done-pill hidden">✓ Details Verified</span>
               <button class="btn btn-primary btn-sm" id="patientNextBtn" style="margin-left:auto;" onclick="proceedFromPatientStep()">
@@ -158,7 +305,6 @@
           <div class="card dock-locked" id="phcDockCard">
             <div class="section-hdr">
               <h3>2. Hospital / PHC Location</h3>
-              <span class="section-tag">Referral Anchor</span>
             </div>
             <div class="form-row">
               <label for="phcSelect">Select PHC / Hospital</label>
@@ -168,16 +314,17 @@
             </div>
             <div class="form-row">
               <label for="phcCustomInput">Or Enter Custom Town / Hospital / PIN</label>
-              <input class="input-ctrl" id="phcCustomInput" placeholder="e.g. Doddaballapur, Kolar, 560064..." />
+              <input class="input-ctrl" id="phcCustomInput" placeholder="e.g. Doddaballapur, Kolar, 560064..." oninput="onCustomPhcInput()" />
             </div>
             <div style="display:flex; gap:7px; flex-wrap:wrap;">
-              <button class="btn btn-secondary btn-sm" style="flex:1;" onclick="useBrowserGps()">Use GPS</button>
-              <button class="btn btn-soft btn-sm" style="flex:1;" onclick="refreshNearbyOphthalmologists(true)">Find Specialists</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="phcGpsBtn" style="flex:1;" onclick="useBrowserGps()">📍 Use GPS</button>
+              <button type="button" class="btn btn-soft btn-sm" style="flex:1;" onclick="refreshNearbyOphthalmologists(true)">Find Specialists</button>
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="clearGpsBtn" onclick="clearGpsOverride()">Clear GPS</button>
             </div>
-            <div id="gpsStatusText" style="font-size:0.75rem; color:var(--text-muted); margin-top:6px;"></div>
+            <div id="gpsStatusText" class="gps-status-box hidden" role="status"></div>
           </div>
 
-          <!-- Dock 3: Fundus Image Upload (No internal algorithm names) -->
+          <!-- Dock 3: Fundus Image Upload -->
           <div class="card dock-locked" id="captureDockCard">
             <div class="section-hdr">
               <h3>3. Fundus Capture</h3>
@@ -185,7 +332,7 @@
             </div>
 
             <div id="captureLockBanner" class="dock-lock-note">
-              Complete Step 1 (Patient Name &amp; Age) and click <strong>Next →</strong> to unlock fundus upload.
+              Complete Step 1 (Patient Name, Age &amp; Diabetes Duration) and click <strong>Next →</strong> to unlock fundus upload.
             </div>
 
             <input type="file" id="browserFileInput" accept="image/png,image/jpeg,image/bmp,image/tiff" multiple class="hidden" onchange="handleBrowserFileUpload(event)" />
@@ -233,10 +380,10 @@
           <!-- Empty/Initial Prompt -->
           <div id="emptyStateBox" style="padding:46px 18px; text-align:center;">
             <div style="font-size:2.4rem; margin-bottom:8px;">🔬</div>
-            <h3 style="margin:0 0 8px; font-size:1.22rem;">Ready for Retinal Screening</h3>
-            <p style="color:var(--text-soft); margin:0 auto 14px; max-width:540px; line-height:1.5;">
-              1) Enter the patient's full name and age and click <strong>Next →</strong>.<br/>
-              2) Select your Hospital / PHC location and upload up to <strong>5 fundus images</strong> (or pick a Demo Case).
+            <h3 style="margin:0 0 8px; font-size:1.22rem; color:#FFFFFF;">Ready for Retinal Screening</h3>
+            <p style="color:var(--text-soft); margin:0 auto 14px; max-width:540px; line-height:1.55;">
+              1) Enter the patient's full name, positive age, and diabetes duration (&lt; age) and click <strong>Next →</strong>.<br/>
+              2) Confirm your Hospital / PHC location (or detect via GPS) and upload up to <strong>5 fundus images</strong> (or pick a Demo Case).
             </p>
           </div>
 
@@ -244,12 +391,15 @@
           <div id="rejectBox" class="hidden">
             <div class="patient-meta-strip">
               <div class="meta-kv" id="rejectPatientStrip"></div>
-              <span id="rejectSourceBadge" class="uploaded-pill hidden">✓ Uploaded</span>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <span id="rejectSourceBadge" class="uploaded-pill hidden">✓ Uploaded</span>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="resetScreeningDashboard(true)">New Patient / Reset</button>
+              </div>
             </div>
             <div class="triage-banner">
               <div>
                 <h3 class="triage-title">⚠ Image Rejected by Quality Check — Recapture Required</h3>
-                <p id="rejectReasonsText" style="margin:4px 0 6px; font-weight:600; color:var(--text-warn);"></p>
+                <p id="rejectReasonsText" style="margin:4px 0 6px; font-weight:600; color:var(--state-accent);"></p>
                 <p id="rejectAdviceText" style="margin:0; color:var(--text-soft);"></p>
               </div>
             </div>
@@ -340,7 +490,7 @@
                   <div id="confBarsContainer"></div>
                 </div>
                 <div class="urgency-box">
-                  <div class="urgency-kicker">Referral Urgency</div>
+                  <div class="urgency-kicker">Specialist Urgency</div>
                   <div id="inlineUrgencyText" class="urgency-title"></div>
                   <div id="inlineGuidanceText" style="font-size:0.79rem; color:var(--text-soft);"></div>
                 </div>
@@ -363,7 +513,7 @@
             <!-- Multilingual Voice Guidance -->
             <div class="voice-box">
               <div style="flex:1; min-width:220px;">
-                <div class="urgency-kicker">Voice &amp; Referral Guidance</div>
+                <div class="urgency-kicker">Voice &amp; Follow-Up Guidance</div>
                 <div id="localizedAdviceText" class="advice-text"></div>
               </div>
               <div style="display:flex; align-items:center; gap:8px;">
@@ -386,13 +536,14 @@
                 <select id="clinicianDecision" style="width:auto;">
                   <option value="Accepted">Clinician: Accept Screening Grade</option>
                   <option value="Modified">Clinician: Modify Grade</option>
-                  <option value="Rejected">Clinician: Reject / Refer</option>
+                  <option value="Rejected">Clinician: Reject / Escalate</option>
                 </select>
                 <input class="input-ctrl" id="clinicianComment" placeholder="Optional ophthalmologist/PHC note..." style="flex:1; min-width:180px;" />
               </div>
-              <div style="display:flex; gap:8px;">
-                <button class="btn btn-secondary" onclick="saveCurrentToCamp()">Save to Camp Log</button>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn btn-secondary" onclick="saveCurrentToCamp()">Save to History</button>
                 <button class="btn btn-primary" onclick="generatePdfReport()">Generate 1-Page PDF</button>
+                <button class="btn btn-soft" onclick="resetScreeningDashboard(true)">Next Patient</button>
               </div>
             </div>
             <div id="actionStatusText" class="action-status-text"></div>
@@ -401,7 +552,9 @@
       </div>
     </main>
 
-    <!-- DEDICATED NEARBY SPECIALISTS VIEW -->
+    <!-- =====================================================================
+         DEDICATED NEARBY SPECIALISTS VIEW
+         ===================================================================== -->
     <section id="specialistsView" class="card hidden">
       <div class="section-hdr" style="margin-bottom:14px;">
         <div>
@@ -413,7 +566,7 @@
         <span class="section-tag" id="tabOphOriginBadge">Bengaluru North</span>
       </div>
 
-      <div class="sub-card" style="display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin-bottom:16px;">
+      <div class="sub-card" style="display:flex; flex-wrap:wrap; gap:10px; align-items:end; margin-bottom:12px;">
         <div style="flex:1; min-width:220px;">
           <label style="display:block; font-size:0.79rem; font-weight:700; color:var(--text-soft); margin-bottom:4px;">Select Hospital / PHC</label>
           <select id="specPhcSelect" onchange="syncPhcFromSpecialistsTab()"></select>
@@ -431,39 +584,45 @@
           </select>
         </div>
         <div style="display:flex; gap:8px;">
-          <button class="btn btn-secondary" onclick="useBrowserGps()">Use GPS</button>
-          <button class="btn btn-primary" onclick="searchSpecialistsTab(true)">Search Nearby</button>
+          <button type="button" class="btn btn-secondary" onclick="useBrowserGps()">📍 Use GPS</button>
+          <button type="button" class="btn btn-primary" onclick="searchSpecialistsTab(true)">Search Nearby</button>
         </div>
       </div>
 
+      <div id="specGpsStatusText" class="gps-status-box hidden" style="margin-bottom:12px;" role="status"></div>
       <div id="specialistsGrid" class="oph-grid"></div>
     </section>
 
-    <!-- CAMP SUMMARY VIEW -->
+    <!-- =====================================================================
+         PATIENT HISTORY / CAMP SUMMARY VIEW (Authenticated PHC Workers Only)
+         ===================================================================== -->
     <section id="campView" class="card hidden">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
         <div>
-          <h2 style="margin:0; font-size:1.3rem;">PHC Screening Camp Summary</h2>
+          <h2 style="margin:0; font-size:1.3rem;">PHC Screening History &amp; Camp Summary</h2>
           <p style="margin:3px 0 0; font-size:0.83rem; color:var(--text-soft);">
-            Offline camp screening statistics and patient referral log
+            Persisted screening records, triage statistics, and downloadable patient reports
           </p>
         </div>
-        <button class="btn btn-secondary" onclick="refreshCampSummary()">Refresh Summary</button>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-secondary" onclick="refreshCampSummary()">Refresh History</button>
+          <button class="btn btn-primary" onclick="switchMainTab('screening')">+ Screen New Patient</button>
+        </div>
       </div>
 
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-num" id="kpiTotal">0</div><div class="kpi-lbl">Patients Screened</div></div>
-        <div class="kpi-card"><div class="kpi-num" id="kpiReferable" style="color:#BE123C;">0</div><div class="kpi-lbl">Referable DR</div></div>
-        <div class="kpi-card"><div class="kpi-num" id="kpiReview" style="color:#B45309;">0</div><div class="kpi-lbl">Needs Review</div></div>
-        <div class="kpi-card"><div class="kpi-num" id="kpiNotRef" style="color:#047857;">0</div><div class="kpi-lbl">Not Referable</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiReferable" style="color:#FB7185;">0</div><div class="kpi-lbl">Referable DR</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiReview" style="color:#FBBF24;">0</div><div class="kpi-lbl">Needs Review</div></div>
+        <div class="kpi-card"><div class="kpi-num" id="kpiNotRef" style="color:#34D399;">0</div><div class="kpi-lbl">Not Referable</div></div>
       </div>
 
       <div class="sub-card" style="margin-bottom:16px;">
-        <h4 style="margin:0 0 10px;">Camp DR Stage Distribution</h4>
+        <h4 style="margin:0 0 10px; color:#FFFFFF;">Camp DR Stage Distribution</h4>
         <div class="conf-bars" id="campGradeBars"></div>
       </div>
 
-      <h4 style="margin:0 0 8px;">Recent Screening Records</h4>
+      <h4 style="margin:0 0 8px; color:#FFFFFF;">Saved Patient Screening Records</h4>
       <div class="table-wrap">
         <table class="camp-table">
           <thead>
@@ -471,21 +630,50 @@
               <th>Patient Name</th>
               <th>Patient ID</th>
               <th>Age</th>
-              <th>PHC / Hospital</th>
+              <th>Diabetes</th>
+              <th>PHC / Location</th>
               <th>Quality</th>
               <th>DR Grade</th>
               <th>Confidence</th>
               <th>Triage</th>
               <th>Recommended Ophthalmologist</th>
               <th>Clinician</th>
+              <th>Report</th>
             </tr>
           </thead>
           <tbody id="campTableBody">
-            <tr><td colspan="10" style="color:var(--text-muted);">No records saved yet.</td></tr>
+            <tr><td colspan="12" style="color:var(--text-muted);">No records saved yet.</td></tr>
           </tbody>
         </table>
       </div>
     </section>
+  </div>
+
+  <!-- =======================================================================
+       GENERATED REPORT PREVIEW MODAL (Shown after report generation while
+       active dashboard resets cleanly for the next patient)
+       ======================================================================= -->
+  <div id="pdfPreviewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pdfModalTitle">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <div>
+          <span class="uploaded-pill">✓ Report Generated &amp; Saved</span>
+          <h3 id="pdfModalTitle" style="margin:6px 0 0; color:#FFFFFF;">1-Page Screening Report Ready</h3>
+          <p style="margin:2px 0 0; font-size:0.82rem; color:var(--text-soft);">
+            Patient record saved to History and the active PHC dashboard has been reset for the next patient.
+          </p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a id="pdfDownloadLink" class="btn btn-primary btn-sm" href="#" download>Download PDF</a>
+          <a id="pdfOpenTabLink" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener">Open in New Tab ↗</a>
+          <button type="button" class="btn btn-soft btn-sm" onclick="closePdfModal()">Done / Screen Next Patient</button>
+        </div>
+      </div>
+      <div id="pdfModalSummary" class="pdf-summary-strip hidden"></div>
+      <div class="pdf-frame-wrap">
+        <iframe id="pdfPreviewFrame" title="Generated DR Screening PDF Report"></iframe>
+      </div>
+    </div>
   </div>
 
   <script src="js/bridge.js"></script>

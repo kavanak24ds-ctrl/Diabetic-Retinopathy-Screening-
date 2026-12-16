@@ -1,0 +1,58 @@
+{
+  "workers": [
+    {
+      "username": "phc_yelahanka",
+      "fullName": "Dr. Ananya Sharma",
+      "phcId": "phc_yelahanka",
+      "phcName": "Yelahanka General Hospital / PHC",
+      "role": "PHC Screening Worker",
+      "active": true,
+      "passwordHash": "pbkdf2_sha256$200000$p/rcxIxyIXCt5VjcYaQn/w==$pFO6b6C49ahX7tH7Za1KQx3n0WwyKYolWgFtWN7UTt4="
+    },
+    {
+      "username": "phc_rajanukunte",
+      "fullName": "Ramesh Gowda",
+      "phcId": "phc_rajanukunte",
+      "phcName": "Rajanukunte Primary Health Centre",
+      "role": "PHC Screening Worker",
+      "active": true,
+      "passwordHash": "pbkdf2_sha256$200000$s9keV4prJh40n0UGmvaSuQ==$a7n7IeXmoAjvT5jkzUUv7f2QeZLzyHtEePbcT/le7uw="
+    },
+    {
+      "username": "phc_doddaballapur",
+      "fullName": "Priya Nair",
+      "phcId": "phc_doddaballapur",
+      "phcName": "Doddaballapur Taluk Hospital / PHC",
+      "role": "PHC Screening Worker",
+      "active": true,
+      "passwordHash": "pbkdf2_sha256$200000$1hcRK3C96/xaIzPGQtoUGg==$rVTs6Rz7aio4bVbG/wnSW4B0pFI65k0YyhyLGZ0JeK0="
+    },
+    {
+      "username": "phc_mysuru",
+      "fullName": "Karthik Bhat",
+      "phcId": "phc_mysuru",
+      "phcName": "Mysuru Nanjangud / Rural PHC",
+      "role": "PHC Screening Worker",
+      "active": true,
+      "passwordHash": "pbkdf2_sha256$200000$BOPe9Aq/W8LPDVcKmy3v4Q==$qjMFpIGLZtEdT6KyOeI/TF4fg3Eum/dQFVW5A2ekMLw="
+    },
+    {
+      "username": "phc_kolar",
+      "fullName": "Meena Kumari",
+      "phcId": "phc_kolar",
+      "phcName": "Kolar Rural PHC / SNR Unit",
+      "role": "PHC Screening Worker",
+      "active": true,
+      "passwordHash": "pbkdf2_sha256$200000$z+9OVpzaVZYEaB7ESfswPw==$qYOrdZ0yBTEKKbuLl2lFg1lG4PqNSdsLpFU+UY3FKe8="
+    },
+    {
+      "username": "phc_admin",
+      "fullName": "Dr. Suresh Patil",
+      "phcId": "phc_yelahanka",
+      "phcName": "District PHC Coordinator",
+      "role": "PHC Nodal Officer",
+      "active": true,
+      "passwordHash": "pbkdf2_sha256$200000$VPt7sdjrG7M5vrJVeqOMqw==$jVGApp+SC0dE5klvfcHdysfLfOVwb4H/PsBZwF+ZKko="
+    }
+  ]
+}

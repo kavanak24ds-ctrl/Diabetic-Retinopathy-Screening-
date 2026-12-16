@@ -428,6 +428,89 @@ def get_phc_presets() -> List[Dict[str, Any]]:
     return PHC_PRESETS
 
 
+def _valid_coords(lat: Optional[float], lon: Optional[float]) -> Optional[Tuple[float, float]]:
+    if lat is None or lon is None or isinstance(lat, bool) or isinstance(lon, bool):
+        return None
+    try:
+        la = float(lat)
+        lo = float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(la) and math.isfinite(lo)):
+        return None
+    if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+        return None
+    return la, lo
+
+
+def _nearest_phc_preset(lat: float, lon: float) -> Tuple[Dict[str, Any], float]:
+    best = PHC_PRESETS[0]
+    best_dist = haversine_km(lat, lon, best["lat"], best["lon"])
+    for p in PHC_PRESETS[1:]:
+        d = haversine_km(lat, lon, p["lat"], p["lon"])
+        if d < best_dist:
+            best = p
+            best_dist = d
+    return best, best_dist
+
+
+def _nominatim_reverse_geocode(lat: float, lon: float) -> Optional[str]:
+    try:
+        url = (
+            f"https://nominatim.openstreetmap.org/reverse?"
+            f"lat={lat:.6f}&lon={lon:.6f}&format=json&zoom=14&addressdetails=1"
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "DRScreeningPHCApp/1.0"})
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        addr = data.get("address") or {}
+        parts = []
+        for k in ("suburb", "village", "town", "city_district", "city", "county", "state_district"):
+            val = addr.get(k)
+            if val and val not in parts:
+                parts.append(val)
+            if len(parts) >= 2:
+                break
+        if parts:
+            return ", ".join(parts)
+        disp = data.get("display_name") or ""
+        if disp:
+            return ", ".join([s.strip() for s in disp.split(",")[:2] if s.strip()])
+    except Exception:
+        return None
+    return None
+
+
+def resolve_gps_location(
+    lat: float,
+    lon: float,
+    allow_live_search: bool = True,
+) -> Dict[str, Any]:
+    coords = _valid_coords(lat, lon)
+    if coords is None:
+        raise ValueError("Invalid GPS coordinates provided.")
+    la, lo = coords
+    nearest, dist_km = _nearest_phc_preset(la, lo)
+    rev_name = _nominatim_reverse_geocode(la, lo) if allow_live_search else None
+
+    if rev_name:
+        label = f"{rev_name} (GPS {la:.4f}, {lo:.4f})"
+    elif dist_km <= 25.0:
+        label = f"Near {nearest['name']} ({dist_km:.1f} km) • GPS {la:.4f}, {lo:.4f}"
+    else:
+        label = f"GPS Location ({la:.4f}, {lo:.4f})"
+
+    return {
+        "lat": round(la, 6),
+        "lon": round(lo, 6),
+        "locationLabel": label,
+        "reverseGeocodedName": rev_name or "",
+        "nearestPhcId": nearest["id"],
+        "nearestPhcName": f"{nearest['name']} — {nearest['district']}, {nearest['state']}",
+        "nearestPhcDistKm": round(dist_km, 1),
+    }
+
+
 def _resolve_origin(
     phc_id: Optional[str],
     phc_query: Optional[str],
@@ -435,9 +518,17 @@ def _resolve_origin(
     lon: Optional[float],
     allow_live_geocode: bool,
 ) -> Tuple[float, float, str, str]:
-    if lat is not None and lon is not None:
-        label = phc_query.strip() if phc_query and phc_query.strip() else f"GPS ({lat:.3f}, {lon:.3f})"
-        return float(lat), float(lon), label, "gps"
+    coords = _valid_coords(lat, lon)
+    if coords is not None:
+        la, lo = coords
+        q = (phc_query or "").strip()
+        # Only reuse q directly if it explicitly represents a GPS label; otherwise resolve actual coordinates
+        if q and ("gps" in q.lower() or q.startswith("Near ")):
+            label = q
+        else:
+            gps_info = resolve_gps_location(la, lo, allow_live_search=allow_live_geocode)
+            label = gps_info["locationLabel"]
+        return la, lo, label, "gps"
 
     if phc_id:
         for p in PHC_PRESETS:

@@ -1,15 +1,18 @@
 """
-Local Web Server for "Inside the Retina" DR Screening Dashboard.
-Serves ui/ static files and exposes JSON endpoints under /api/* using only
+Local Web Server for DR-Scan ("Inside the Retina") Screening Dashboard.
+Serves ui/ static files and exposes JSON endpoints under /api/* using
 Python's built-in http.server + dr_engine.py (zero MATLAB license needed).
 """
 
 from __future__ import annotations
 
 import base64
+import http.cookies
 import io
 import json
+import math
 import mimetypes
+import re
 import threading
 import urllib.parse
 import webbrowser
@@ -18,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+import auth_store as auth
 import dr_engine as eng
 import ophthalmologist_finder as oph
 
@@ -26,7 +30,9 @@ REPORTS_DIR = eng.REPORTS_DIR
 APP_DIR = (eng.ROOT_DIR / "app").resolve()
 SRC_DIR = (eng.ROOT_DIR / "src").resolve()
 
-_LAST_SESSION: Dict[str, Any] = {}
+AUTH_STORE = auth.PHCAuthStore()
+
+_WORKER_LAST_SESSION: Dict[str, Dict[str, Any]] = {}
 _SESSIONS_BY_ID: Dict[str, Dict[str, Any]] = {}
 _SESSION_COUNTER = 0
 _SESSION_LOCK = threading.Lock()
@@ -88,37 +94,157 @@ def _resolve_matlab_path(rel_path: str) -> Optional[Path]:
     return None
 
 
+def _fmt_num(val: float) -> str:
+    return str(int(val)) if float(val).is_integer() else f"{val:g}"
+
+
+def _parse_positive_number(raw: Any, field_label: str) -> Tuple[bool, Optional[float], str]:
+    if raw is None or isinstance(raw, bool):
+        return False, None, f"Please enter the patient's {field_label}."
+    txt = str(raw).strip()
+    if not txt:
+        return False, None, f"Please enter the patient's {field_label}."
+    if not re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)", txt):
+        return False, None, f"Please enter a valid positive numerical value for {field_label}."
+    try:
+        val = float(txt)
+    except (TypeError, ValueError):
+        return False, None, f"Please enter a valid positive numerical value for {field_label}."
+    if not math.isfinite(val):
+        return False, None, f"Please enter a valid positive numerical value for {field_label}."
+    if val < 0:
+        return False, None, f"{field_label.capitalize()} cannot be negative. Please enter a positive value greater than zero."
+    if val == 0:
+        return False, None, f"{field_label.capitalize()} must be greater than zero."
+    return True, val, ""
+
+
 def _validate_patient_meta(meta: Dict[str, Any]) -> Tuple[bool, str]:
-    pname = str(meta.get("patientName") or "").strip()
+    raw_name = meta.get("patientName")
+    pname = str(raw_name if raw_name is not None else "").strip()
     if not pname:
         return False, "Please enter the patient's name to continue."
-    raw_age = meta.get("age")
-    if raw_age is None or str(raw_age).strip() == "":
-        return False, "Please enter the patient's age."
-    try:
-        age_val = float(raw_age)
-    except (TypeError, ValueError):
-        return False, "Please enter a valid numerical age."
-    if age_val < 0:
-        return False, "Age cannot be negative. Please enter a valid numerical age (1-120)."
-    if age_val < 1 or age_val > 120:
-        return False, "Please enter a valid patient age between 1 and 120 years."
+    if not re.fullmatch(r"[A-Za-z ]+", pname):
+        return False, (
+            "Patient name must contain only alphabetical characters (A-Z, a-z) and spaces. "
+            "Numbers and special characters are not allowed."
+        )
+    meta["patientName"] = re.sub(r" +", " ", pname)
+
+    ok_age, age_val, age_err = _parse_positive_number(meta.get("age"), "age")
+    if not ok_age or age_val is None:
+        return False, age_err
+
+    ok_dm, dm_val, dm_err = _parse_positive_number(meta.get("diabetesYears"), "diabetes duration")
+    if not ok_dm or dm_val is None:
+        return False, dm_err
+
+    if dm_val >= age_val:
+        return False, (
+            f"Diabetes duration ({_fmt_num(dm_val)} yrs) must be strictly less than "
+            f"the patient's age ({_fmt_num(age_val)} yrs)."
+        )
+
+    meta["age"] = int(age_val) if age_val.is_integer() else age_val
+    meta["diabetesYears"] = int(dm_val) if dm_val.is_integer() else dm_val
     return True, ""
+
+
+def _public_worker(sess: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not sess:
+        return None
+    return {
+        "username": sess["username"],
+        "fullName": sess["fullName"],
+        "phcId": sess["phcId"],
+        "phcName": sess["phcName"],
+        "role": sess["role"],
+    }
+
+
+def _clear_worker_screening_state(token_hash: str) -> None:
+    with _SESSION_LOCK:
+        _WORKER_LAST_SESSION.pop(token_hash, None)
+        stale_ids = [
+            sid for sid, obj in _SESSIONS_BY_ID.items()
+            if obj.get("ownerTokenHash") == token_hash
+        ]
+        for sid in stale_ids:
+            _SESSIONS_BY_ID.pop(sid, None)
+
+
+def _next_auto_patient_id() -> str:
+    try:
+        summary = eng.get_camp_summary()
+        seq = int(summary.get("totalScreened", 0)) + 1
+    except Exception:
+        seq = 1
+    return f"PHC-2026-{seq:03d}"
 
 
 class RetinaHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            pass
+
     def log_message(self, fmt: str, *args: Any) -> None:
-        # Clean concise console log
         print(f"[WEB] {self.address_string()} - {fmt % args}")
 
-    def _send_json(self, obj: Dict[str, Any], status: int = 200) -> None:
+    def _extract_session_token(self) -> Optional[str]:
+        hdr_tok = self.headers.get("X-Session-Token")
+        if hdr_tok and hdr_tok.strip():
+            return hdr_tok.strip()
+        cookie_hdr = self.headers.get("Cookie")
+        if not cookie_hdr:
+            return None
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(cookie_hdr)
+        except Exception:
+            return None
+        morsel = jar.get(auth.SESSION_COOKIE_NAME)
+        return morsel.value if morsel else None
+
+    def _get_auth_session(self) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+        tok = self._extract_session_token()
+        if not tok:
+            return None, None
+        sess = AUTH_STORE.get_session(tok)
+        if sess is None:
+            return None, None
+        return tok, sess
+
+    def _require_worker(self) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+        tok, sess = self._get_auth_session()
+        if sess is None:
+            self._send_json(
+                {
+                    "error": "Authentication required. Please log in with your PHC worker credentials.",
+                    "authRequired": True,
+                },
+                status=401,
+            )
+            return None, None
+        return tok, sess
+
+    def _send_json(
+        self,
+        obj: Dict[str, Any],
+        status: int = 200,
+        extra_headers: Optional[List[Tuple[str, str]]] = None,
+    ) -> None:
         raw = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -131,14 +257,25 @@ class RetinaHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", mime or "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store" if path.suffix.lower() == ".pdf" else "no-cache")
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         clean_path = parsed.path
+
         if clean_path == "/api/health":
             self._send_json({"ok": True, "engine": "python_web"})
+            return
+
+        if clean_path == "/api/auth/status":
+            _, worker_sess = self._get_auth_session()
+            self._send_json({
+                "kind": "auth_status",
+                "authenticated": worker_sess is not None,
+                "worker": _public_worker(worker_sess),
+            })
             return
 
         if clean_path == "/api/matlab_file":
@@ -182,6 +319,9 @@ class RetinaHandler(BaseHTTPRequestHandler):
             return
 
         if clean_path.startswith("/reports/"):
+            _, worker_sess = self._require_worker()
+            if worker_sess is None:
+                return
             rel = clean_path[len("/reports/"):]
             target = (REPORTS_DIR / rel).resolve()
             if REPORTS_DIR.resolve() in target.parents:
@@ -204,15 +344,87 @@ class RetinaHandler(BaseHTTPRequestHandler):
         action = self.path.split("?", 1)[0].replace("/api/", "", 1)
 
         try:
-            if action in ("init", "get_camp_summary"):
+            # -----------------------------------------------------------------
+            # Authentication Endpoints
+            # -----------------------------------------------------------------
+            if action == "auth/login":
+                uname = str(payload.get("username") or "")
+                pw = str(payload.get("password") or "")
+                ok, worker, err_msg = AUTH_STORE.authenticate(uname, pw)
+                if not ok or worker is None:
+                    self._send_json({"error": err_msg, "authenticated": False}, status=401)
+                    return
+                token = AUTH_STORE.create_session(worker)
+                cookie_val = (
+                    f"{auth.SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; "
+                    f"Max-Age={auth.SESSION_TTL_SECONDS}"
+                )
+                self._send_json(
+                    {
+                        "kind": "auth_login",
+                        "authenticated": True,
+                        "worker": worker,
+                        "campSummary": eng.get_camp_summary(),
+                        "modelMetrics": eng.get_training_metrics(),
+                        "matlabFiles": list_matlab_sources(),
+                        "phcPresets": oph.get_phc_presets(),
+                        "maxUploadImages": MAX_UPLOAD_IMAGES,
+                    },
+                    extra_headers=[("Set-Cookie", cookie_val)],
+                )
+                return
+
+            if action == "auth/logout":
+                tok, worker_sess = self._get_auth_session()
+                if worker_sess:
+                    _clear_worker_screening_state(worker_sess["tokenHash"])
+                if tok:
+                    AUTH_STORE.revoke_session(tok)
+                clear_cookie = f"{auth.SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+                self._send_json(
+                    {"kind": "auth_logout", "authenticated": False, "worker": None},
+                    extra_headers=[("Set-Cookie", clear_cookie)],
+                )
+                return
+
+            if action == "auth/status":
+                _, worker_sess = self._get_auth_session()
                 self._send_json({
-                    "kind": "camp_summary",
-                    "campSummary": eng.get_camp_summary(),
-                    "phcPresets": oph.get_phc_presets(),
-                    "modelMetrics": eng.get_training_metrics(),
-                    "matlabFiles": list_matlab_sources(),
-                    "maxUploadImages": MAX_UPLOAD_IMAGES,
+                    "kind": "auth_status",
+                    "authenticated": worker_sess is not None,
+                    "worker": _public_worker(worker_sess),
                 })
+                return
+
+            # -----------------------------------------------------------------
+            # Initialization (never leak patient records when unauthenticated)
+            # -----------------------------------------------------------------
+            if action == "init":
+                _, worker_sess = self._get_auth_session()
+                resp: Dict[str, Any] = {
+                    "kind": "init_state",
+                    "authenticated": worker_sess is not None,
+                    "worker": _public_worker(worker_sess),
+                    "phcPresets": oph.get_phc_presets(),
+                    "maxUploadImages": MAX_UPLOAD_IMAGES,
+                }
+                if worker_sess is not None:
+                    resp["campSummary"] = eng.get_camp_summary()
+                    resp["modelMetrics"] = eng.get_training_metrics()
+                    resp["matlabFiles"] = list_matlab_sources()
+                self._send_json(resp)
+                return
+
+            if action == "reverse_geocode":
+                lat = payload.get("lat")
+                lon = payload.get("lon")
+                allow_live = bool(payload.get("allowLiveSearch", True))
+                try:
+                    gps_info = oph.resolve_gps_location(lat, lon, allow_live_search=allow_live)
+                except ValueError as ve:
+                    self._send_json({"error": str(ve)}, status=400)
+                    return
+                self._send_json({"kind": "gps_resolved", "gps": gps_info})
                 return
 
             if action == "recommend_ophthalmologists":
@@ -224,20 +436,48 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     lon=payload.get("lon"),
                     allow_live_search=bool(payload.get("allowLiveSearch", False)),
                 )
-                with _SESSION_LOCK:
-                    if _LAST_SESSION:
-                        _LAST_SESSION["ophthalmologists"] = rec_out
+                _, worker_sess = self._get_auth_session()
+                if worker_sess is not None:
+                    tok_hash = worker_sess["tokenHash"]
+                    with _SESSION_LOCK:
+                        if tok_hash in _WORKER_LAST_SESSION:
+                            _WORKER_LAST_SESSION[tok_hash]["ophthalmologists"] = rec_out
                 self._send_json({
                     "kind": "ophthalmologist_recommendations",
                     "ophthalmologists": rec_out,
                 })
                 return
 
+            # -----------------------------------------------------------------
+            # Protected PHC Worker Endpoints
+            # -----------------------------------------------------------------
+            _, worker_sess = self._require_worker()
+            if worker_sess is None:
+                return
+            tok_hash = worker_sess["tokenHash"]
+
+            if action == "get_camp_summary":
+                self._send_json({
+                    "kind": "camp_summary",
+                    "campSummary": eng.get_camp_summary(),
+                    "phcPresets": oph.get_phc_presets(),
+                    "modelMetrics": eng.get_training_metrics(),
+                    "matlabFiles": list_matlab_sources(),
+                    "maxUploadImages": MAX_UPLOAD_IMAGES,
+                })
+                return
+
+            if action == "reset_session":
+                _clear_worker_screening_state(tok_hash)
+                self._send_json({"kind": "session_reset", "ok": True})
+                return
+
             if action == "select_ophthalmologist":
                 chosen = str(payload.get("recommendedOphthalmologist", "")).strip()
                 with _SESSION_LOCK:
-                    if _LAST_SESSION and "patientMeta" in _LAST_SESSION:
-                        _LAST_SESSION["patientMeta"]["recommendedOphthalmologist"] = chosen
+                    last_s = _WORKER_LAST_SESSION.get(tok_hash)
+                    if last_s and "patientMeta" in last_s:
+                        last_s["patientMeta"]["recommendedOphthalmologist"] = chosen
                 self._send_json({"kind": "ophthalmologist_selected", "recommendedOphthalmologist": chosen})
                 return
 
@@ -246,11 +486,13 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 if not ok:
                     self._send_json({"error": err_msg}, status=400)
                     return
+                if not str(payload.get("patientId") or "").strip():
+                    payload["patientId"] = _next_auto_patient_id()
                 demos = eng.ensure_demo_cases()
                 key = str(payload.get("demoCase", "good"))
                 img_path = demos.get(key, demos["good"])
                 rgb = eng.load_rgb_float(img_path)
-                res = _run_pipeline(rgb, payload)
+                res = _run_pipeline(rgb, payload, owner_token_hash=tok_hash)
                 self._send_json(res)
                 return
 
@@ -259,11 +501,13 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 if not ok:
                     self._send_json({"error": err_msg}, status=400)
                     return
+                if not str(payload.get("patientId") or "").strip():
+                    payload["patientId"] = _next_auto_patient_id()
                 uri = str(payload.get("imageDataUri", ""))
                 if "," in uri:
                     b64 = uri.split(",", 1)[1]
                     rgb = eng.load_rgb_float(base64.b64decode(b64))
-                    res = _run_pipeline(rgb, payload)
+                    res = _run_pipeline(rgb, payload, owner_token_hash=tok_hash)
                     self._send_json(res)
                 else:
                     self._send_json({"kind": "cancelled"})
@@ -271,7 +515,8 @@ class RetinaHandler(BaseHTTPRequestHandler):
 
             if action == "fetch_voice_clip":
                 with _SESSION_LOCK:
-                    tri = _LAST_SESSION.get("triage")
+                    last_s = _WORKER_LAST_SESSION.get(tok_hash) or {}
+                    tri = last_s.get("triage")
                 lang = str(payload.get("language", "en"))
                 if tri:
                     self._send_json({
@@ -286,7 +531,10 @@ class RetinaHandler(BaseHTTPRequestHandler):
             if action == "save_camp_record":
                 sid = str(payload.get("sessionId") or "")
                 with _SESSION_LOCK:
-                    sess = dict(_SESSIONS_BY_ID.get(sid) or _LAST_SESSION)
+                    cand = _SESSIONS_BY_ID.get(sid)
+                    if cand and cand.get("ownerTokenHash") != tok_hash:
+                        cand = None
+                    sess = dict(cand or _WORKER_LAST_SESSION.get(tok_hash) or {})
                 if not sess:
                     self._send_json({"error": "No active screening session"}, status=400)
                     return
@@ -295,12 +543,17 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 if not rec_oph and sess.get("ophthalmologists", {}).get("recommendations"):
                     top_o = sess["ophthalmologists"]["recommendations"][0]
                     rec_oph = f"{top_o['doctorName']} ({top_o['hospitalName']})"
+                phc_loc_disp = str(
+                    meta.get("phcLocation")
+                    or sess.get("ophthalmologists", {}).get("originLabel")
+                    or "Primary Health Centre"
+                )
                 rec = {
                     "patientName": meta.get("patientName", ""),
-                    "patientId": meta.get("patientId", "PHC-001"),
+                    "patientId": meta.get("patientId", _next_auto_patient_id()),
                     "age": meta.get("age", ""),
-                    "diabetesYears": meta.get("diabetesYears", 0),
-                    "phcLocation": meta.get("phcLocation", "Primary Health Centre"),
+                    "diabetesYears": meta.get("diabetesYears", ""),
+                    "phcLocation": phc_loc_disp,
                     "recommendedOphthalmologist": rec_oph,
                     "qualityStatus": sess["quality"]["status"],
                     "gradeIndex": sess["pred"]["gradeIndex"],
@@ -309,7 +562,13 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     "triageTier": sess["triage"]["tier"],
                     "clinicianStatus": payload.get("clinicianStatus", "Accepted"),
                     "clinicianComment": payload.get("clinicianComment", ""),
+                    "screenedBy": worker_sess["username"],
                 }
+                if meta.get("lat") is not None and meta.get("lon") is not None:
+                    rec["gpsCoords"] = f"{float(meta['lat']):.5f}, {float(meta['lon']):.5f}"
+                pdf_url = str(payload.get("pdfUrl") or sess.get("pdfUrl") or "").strip()
+                if pdf_url:
+                    rec["pdfUrl"] = pdf_url
                 summary = eng.append_camp_record(rec)
                 self._send_json({"kind": "camp_saved", "campSummary": summary})
                 return
@@ -317,7 +576,10 @@ class RetinaHandler(BaseHTTPRequestHandler):
             if action == "generate_pdf":
                 sid = str(payload.get("sessionId") or "")
                 with _SESSION_LOCK:
-                    sess = dict(_SESSIONS_BY_ID.get(sid) or _LAST_SESSION)
+                    cand = _SESSIONS_BY_ID.get(sid)
+                    if cand and cand.get("ownerTokenHash") != tok_hash:
+                        cand = None
+                    sess = dict(cand or _WORKER_LAST_SESSION.get(tok_hash) or {})
                 if not sess or "prep" not in sess:
                     self._send_json({"error": "Run a gradable image first"}, status=400)
                     return
@@ -330,10 +592,16 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     str(payload.get("clinicianStatus", "Accepted")),
                     str(payload.get("clinicianComment", "")),
                 )
+                pdf_url = f"/reports/{pdf_path.name}"
+                with _SESSION_LOCK:
+                    if sid and sid in _SESSIONS_BY_ID:
+                        _SESSIONS_BY_ID[sid]["pdfUrl"] = pdf_url
+                    if tok_hash in _WORKER_LAST_SESSION:
+                        _WORKER_LAST_SESSION[tok_hash]["pdfUrl"] = pdf_url
                 self._send_json({
                     "kind": "pdf_generated",
                     "pdfPath": str(pdf_path),
-                    "pdfUrl": f"/reports/{pdf_path.name}",
+                    "pdfUrl": pdf_url,
                 })
                 return
 
@@ -342,7 +610,7 @@ class RetinaHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=500)
 
 
-def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
+def _run_pipeline(rgb: Any, meta: Dict[str, Any], owner_token_hash: str) -> Dict[str, Any]:
     global _SESSION_COUNTER
     quality = eng.check_fundus_quality(rgb)
     phc_recs = oph.recommend_ophthalmologists(
@@ -362,15 +630,15 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
             _SESSION_COUNTER += 1
             sid = f"sess_{_SESSION_COUNTER}"
             sess_obj = {
+                "ownerTokenHash": owner_token_hash,
                 "patientMeta": meta,
                 "quality": quality,
                 "triage": tri,
                 "ophthalmologists": phc_recs,
             }
-            _LAST_SESSION.clear()
-            _LAST_SESSION.update(sess_obj)
+            _WORKER_LAST_SESSION[owner_token_hash] = sess_obj
             _SESSIONS_BY_ID[sid] = sess_obj
-            if len(_SESSIONS_BY_ID) > 20:
+            if len(_SESSIONS_BY_ID) > 40:
                 oldest = next(iter(_SESSIONS_BY_ID))
                 _SESSIONS_BY_ID.pop(oldest, None)
         return {
@@ -380,7 +648,7 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
             "patientName": str(meta.get("patientName") or "").strip(),
             "patientId": meta.get("patientId", "PHC-2026-001"),
             "age": meta.get("age", ""),
-            "diabetesYears": meta.get("diabetesYears", 0),
+            "diabetesYears": meta.get("diabetesYears", ""),
             "phcLocation": phc_recs["originLabel"],
             "uploadSource": meta.get("uploadSource", "upload" if meta.get("filename") else "demo"),
             "filename": meta.get("filename", ""),
@@ -409,6 +677,7 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         _SESSION_COUNTER += 1
         sid = f"sess_{_SESSION_COUNTER}"
         sess_obj = {
+            "ownerTokenHash": owner_token_hash,
             "patientMeta": meta,
             "quality": quality,
             "prep": prep,
@@ -417,10 +686,9 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
             "blendedForPdf": xai["blendedForPdf"],
             "ophthalmologists": phc_recs,
         }
-        _LAST_SESSION.clear()
-        _LAST_SESSION.update(sess_obj)
+        _WORKER_LAST_SESSION[owner_token_hash] = sess_obj
         _SESSIONS_BY_ID[sid] = sess_obj
-        if len(_SESSIONS_BY_ID) > 20:
+        if len(_SESSIONS_BY_ID) > 40:
             oldest = next(iter(_SESSIONS_BY_ID))
             _SESSIONS_BY_ID.pop(oldest, None)
 
@@ -431,7 +699,7 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any]) -> Dict[str, Any]:
         "patientName": str(meta.get("patientName") or "").strip(),
         "patientId": meta.get("patientId", "PHC-2026-001"),
         "age": meta.get("age", ""),
-        "diabetesYears": meta.get("diabetesYears", 0),
+        "diabetesYears": meta.get("diabetesYears", ""),
         "phcLocation": phc_recs["originLabel"],
         "uploadSource": meta.get("uploadSource", "upload" if meta.get("filename") else "demo"),
         "filename": meta.get("filename", ""),
@@ -465,7 +733,7 @@ def main(port: int = 8765, open_browser: bool = True) -> None:
     eng.ensure_voice_clips()
     server = ThreadingHTTPServer(("127.0.0.1", port), RetinaHandler)
     url = f"http://127.0.0.1:{port}/"
-    print(f"Inside the Retina Web App running at {url}")
+    print(f"DR-Scan Web App running at {url}")
     print("Press Ctrl+C to stop.")
     if open_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
