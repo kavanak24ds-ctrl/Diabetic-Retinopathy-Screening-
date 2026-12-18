@@ -1,9 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
 streamlit
-matplotlib
 numpy
-pandas
 pillow
-opencv-python-headless
-scikit-learn
+matplotlib
 scipy
-tensorflow-cpu
+torch
+timm
