@@ -1,0 +1,8 @@
+[build]
+  publish = "ui"
+  command = "if [ -n \"$DR_API_BASE_URL\" ]; then printf 'window.DR_SCAN_CONFIG = { apiBaseUrl: \"%s\" };\\n' \"$DR_API_BASE_URL\" > ui/config.js; fi"
+
+[[headers]]
+  for = "/config.js"
+  [headers.values]
+    Cache-Control = "no-store"

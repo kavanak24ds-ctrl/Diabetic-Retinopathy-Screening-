@@ -2,6 +2,7 @@
 data/
 models/*.mat
 models/*.pth
+!models/dr_efficientnet_b0.pth
 models/*.onnx
 
 # Runtime outputs & Python caches

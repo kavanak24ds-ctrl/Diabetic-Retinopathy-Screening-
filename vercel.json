@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "if [ -n \"$DR_API_BASE_URL\" ]; then printf 'window.DR_SCAN_CONFIG = { apiBaseUrl: \"%s\" };\\n' \"$DR_API_BASE_URL\" > ui/config.js; fi",
+  "outputDirectory": "ui",
+  "headers": [
+    {
+      "source": "/config.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store" }
+      ]
+    }
+  ]
+}

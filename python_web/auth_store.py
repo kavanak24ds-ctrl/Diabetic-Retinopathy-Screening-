@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sqlite3
 import threading
@@ -22,8 +23,9 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("DR_DATA_DIR", str(ROOT_DIR))).resolve()
 DEFAULT_WORKERS_FILE = Path(__file__).resolve().parent / "phc_workers.json"
-DEFAULT_SESSIONS_DB = ROOT_DIR / "camp_logs" / "phc_sessions.db"
+DEFAULT_SESSIONS_DB = DATA_DIR / "camp_logs" / "phc_sessions.db"
 
 PBKDF2_ITERATIONS = 200_000
 SESSION_TTL_SECONDS = 8 * 60 * 60  # 8-hour PHC shift session

@@ -29,10 +29,11 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.environ.get("DR_DATA_DIR", str(ROOT_DIR))).resolve()
 DEMO_DIR = ROOT_DIR / "assets" / "demo_cases"
 AUDIO_DIR = ROOT_DIR / "assets" / "audio"
-CAMP_DIR = ROOT_DIR / "camp_logs"
-REPORTS_DIR = ROOT_DIR / "reports"
+CAMP_DIR = DATA_DIR / "camp_logs"
+REPORTS_DIR = DATA_DIR / "reports"
 MODELS_DIR = ROOT_DIR / "models"
 
 _LOG_LOCK = threading.Lock()
@@ -278,6 +279,9 @@ def load_rgb_float(source: Any) -> np.ndarray:
         im = Image.alpha_composite(bg, rgba).convert("RGB")
     else:
         im = im.convert("RGB")
+    if max(im.size) > 1024:
+        im = im.copy()
+        im.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
     return np.asarray(im, dtype=np.float64) / 255.0
 
 
@@ -939,7 +943,24 @@ def append_camp_record(rec: Dict[str, Any]) -> Dict[str, Any]:
             if txt:
                 loaded = json.loads(txt)
                 records = loaded if isinstance(loaded, list) else [loaded]
-        records.append(rec_to_save)
+        sid = str(rec_to_save.get("sessionId") or "").strip()
+        updated_idx = -1
+        if sid:
+            for idx in range(len(records) - 1, -1, -1):
+                if str(records[idx].get("sessionId") or "").strip() == sid:
+                    updated_idx = idx
+                    break
+        if updated_idx >= 0:
+            merged = dict(records[updated_idx])
+            orig_ts = merged.get("timestamp")
+            for k, v in rec_to_save.items():
+                if v not in (None, ""):
+                    merged[k] = v
+            if orig_ts:
+                merged["timestamp"] = orig_ts
+            records[updated_idx] = merged
+        else:
+            records.append(rec_to_save)
         json_path.write_text(json.dumps(records, indent=2), encoding="utf-8")
         if records:
             extra = [k for r in records for k in r.keys() if k not in fieldnames]

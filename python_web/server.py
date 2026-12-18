@@ -6,15 +6,18 @@ Python's built-in http.server + dr_engine.py (zero MATLAB license needed).
 
 from __future__ import annotations
 
+import argparse
 import base64
 import http.cookies
 import io
 import json
 import math
 import mimetypes
+import os
 import re
 import threading
 import urllib.parse
+import uuid
 import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,10 +37,27 @@ AUTH_STORE = auth.PHCAuthStore()
 
 _WORKER_LAST_SESSION: Dict[str, Dict[str, Any]] = {}
 _SESSIONS_BY_ID: Dict[str, Dict[str, Any]] = {}
-_SESSION_COUNTER = 0
 _SESSION_LOCK = threading.Lock()
 
 MAX_UPLOAD_IMAGES = 5
+API_ONLY_MODE = os.environ.get("DR_API_ONLY", "").strip().lower() in {"1", "true", "yes"}
+CORS_ALLOW_ORIGINS = os.environ.get("CORS_ALLOW_ORIGINS", "*").strip() or "*"
+
+MIME_OVERRIDES: Dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".wav": "audio/wav",
+    ".txt": "text/plain; charset=utf-8",
+    ".m": "text/plain; charset=utf-8",
+    ".zip": "application/zip",
+}
 
 MATLAB_GROUPS: Dict[str, str] = {
     "app/launchApp.m": "App & Launcher",
@@ -173,6 +193,14 @@ def _clear_worker_screening_state(token_hash: str) -> None:
             _SESSIONS_BY_ID.pop(sid, None)
 
 
+def _get_worker_screening_session(sid: str, token_hash: str) -> Dict[str, Any]:
+    with _SESSION_LOCK:
+        cand = _SESSIONS_BY_ID.get(sid) if sid else None
+        if cand and cand.get("ownerTokenHash") != token_hash:
+            cand = None
+        return dict(cand or _WORKER_LAST_SESSION.get(token_hash) or {})
+
+
 def _next_auto_patient_id() -> str:
     try:
         summary = eng.get_camp_summary()
@@ -198,6 +226,11 @@ class RetinaHandler(BaseHTTPRequestHandler):
         hdr_tok = self.headers.get("X-Session-Token")
         if hdr_tok and hdr_tok.strip():
             return hdr_tok.strip()
+        auth_hdr = self.headers.get("Authorization")
+        if auth_hdr and auth_hdr.strip().lower().startswith("bearer "):
+            tok_part = auth_hdr.strip()[7:].strip()
+            if tok_part:
+                return tok_part
         cookie_hdr = self.headers.get("Cookie")
         if not cookie_hdr:
             return None
@@ -208,6 +241,45 @@ class RetinaHandler(BaseHTTPRequestHandler):
             return None
         morsel = jar.get(auth.SESSION_COOKIE_NAME)
         return morsel.value if morsel else None
+
+    def _cors_headers(self) -> List[Tuple[str, str]]:
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        cfg = CORS_ALLOW_ORIGINS
+        headers: List[Tuple[str, str]] = [
+            ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+            ("Access-Control-Allow-Headers", "Content-Type, X-Session-Token, Authorization"),
+            ("Access-Control-Expose-Headers", "Content-Disposition, Content-Type"),
+            ("Access-Control-Max-Age", "86400"),
+        ]
+        if cfg == "*":
+            if origin:
+                headers.append(("Access-Control-Allow-Origin", origin))
+                headers.append(("Access-Control-Allow-Credentials", "true"))
+                headers.append(("Vary", "Origin"))
+            else:
+                headers.append(("Access-Control-Allow-Origin", "*"))
+        else:
+            allowed = {item.strip().rstrip("/") for item in cfg.split(",") if item.strip()}
+            if origin and origin in allowed:
+                headers.append(("Access-Control-Allow-Origin", origin))
+                headers.append(("Access-Control-Allow-Credentials", "true"))
+                headers.append(("Vary", "Origin"))
+        return headers
+
+    def _cookie_security_attrs(self) -> str:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+        force_sec = os.environ.get("DR_COOKIE_SECURE", "").strip() == "1"
+        if proto == "https" or force_sec:
+            return "SameSite=None; Secure"
+        return "SameSite=Lax"
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in self._cors_headers():
+            self.send_header(k, v)
+        self.end_headers()
 
     def _get_auth_session(self) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
         tok = self._extract_session_token()
@@ -231,6 +303,26 @@ class RetinaHandler(BaseHTTPRequestHandler):
             return None, None
         return tok, sess
 
+    def _send_bytes(
+        self,
+        raw: bytes,
+        content_type: str,
+        status: int = 200,
+        cache_control: str = "no-store",
+        extra_headers: Optional[List[Tuple[str, str]]] = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", cache_control)
+        for k, v in self._cors_headers():
+            self.send_header(k, v)
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
     def _send_json(
         self,
         obj: Dict[str, Any],
@@ -238,35 +330,41 @@ class RetinaHandler(BaseHTTPRequestHandler):
         extra_headers: Optional[List[Tuple[str, str]]] = None,
     ) -> None:
         raw = json.dumps(obj).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        if extra_headers:
-            for k, v in extra_headers:
-                self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(raw)
+        self._send_bytes(
+            raw,
+            content_type="application/json; charset=utf-8",
+            status=status,
+            cache_control="no-store",
+            extra_headers=extra_headers,
+        )
 
     def _send_file(self, path: Path) -> None:
         if not path.exists() or not path.is_file():
-            self.send_error(404, "File not found")
+            self._send_json({"error": "File not found"}, status=404)
             return
-        mime, _ = mimetypes.guess_type(str(path))
+        ext = path.suffix.lower()
+        mime = MIME_OVERRIDES.get(ext) or mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         data = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", mime or "application/octet-stream")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store" if path.suffix.lower() == ".pdf" else "no-cache")
-        self.end_headers()
-        self.wfile.write(data)
+        extra = [("Content-Disposition", f'inline; filename="{path.name}"')] if ext == ".pdf" else None
+        self._send_bytes(
+            data,
+            content_type=mime,
+            status=200,
+            cache_control="no-store" if ext == ".pdf" else "no-cache",
+            extra_headers=extra,
+        )
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         clean_path = parsed.path
 
         if clean_path == "/api/health":
-            self._send_json({"ok": True, "engine": "python_web"})
+            self._send_json({
+                "ok": True,
+                "engine": "python_web",
+                "mode": "api_only" if API_ONLY_MODE else "combined",
+                "trainedModel": (eng.MODELS_DIR / "dr_efficientnet_b0.pth").exists(),
+            })
             return
 
         if clean_path == "/api/auth/status":
@@ -284,16 +382,16 @@ class RetinaHandler(BaseHTTPRequestHandler):
             download = (qs.get("download") or ["0"])[0] == "1"
             target = _resolve_matlab_path(rel)
             if target is None:
-                self.send_error(404, "MATLAB source file not found")
+                self._send_json({"error": "MATLAB source file not found"}, status=404)
                 return
             if download:
                 raw = target.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
+                self._send_bytes(
+                    raw,
+                    content_type="text/plain; charset=utf-8",
+                    status=200,
+                    extra_headers=[("Content-Disposition", f'attachment; filename="{target.name}"')],
+                )
             else:
                 self._send_json({
                     "path": target.relative_to(eng.ROOT_DIR).as_posix(),
@@ -310,12 +408,12 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     if fp is not None:
                         zf.write(fp, arcname=item["path"])
             raw = buf.getvalue()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", 'attachment; filename="DR_Screening_MATLAB_Source.zip"')
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            self._send_bytes(
+                raw,
+                content_type="application/zip",
+                status=200,
+                extra_headers=[("Content-Disposition", 'attachment; filename="DR_Screening_MATLAB_Source.zip"')],
+            )
             return
 
         if clean_path.startswith("/reports/"):
@@ -327,7 +425,35 @@ class RetinaHandler(BaseHTTPRequestHandler):
             if REPORTS_DIR.resolve() in target.parents:
                 self._send_file(target)
             else:
-                self.send_error(403)
+                self._send_json({"error": "Forbidden"}, status=403)
+            return
+
+        if API_ONLY_MODE:
+            if clean_path in ("/", ""):
+                self._send_json({
+                    "ok": True,
+                    "service": "DR-Scan Clinical Screening Backend API",
+                    "mode": "api_only",
+                    "healthEndpoint": "/api/health",
+                    "endpoints": [
+                        "/api/health",
+                        "/api/init",
+                        "/api/auth/login",
+                        "/api/auth/logout",
+                        "/api/auth/status",
+                        "/api/reverse_geocode",
+                        "/api/recommend_ophthalmologists",
+                        "/api/run_demo_case",
+                        "/api/upload_and_screen",
+                        "/api/fetch_voice_clip",
+                        "/api/save_camp_record",
+                        "/api/generate_pdf",
+                        "/api/get_camp_summary",
+                        "/api/reset_session",
+                    ],
+                })
+                return
+            self._send_json({"error": f"Endpoint not found on backend API: {clean_path}"}, status=404)
             return
 
         rel_ui = "index.html" if clean_path in ("/", "") else clean_path.lstrip("/")
@@ -335,12 +461,24 @@ class RetinaHandler(BaseHTTPRequestHandler):
         if UI_DIR.resolve() == target or UI_DIR.resolve() in target.parents:
             self._send_file(target)
         else:
-            self.send_error(403)
+            self._send_json({"error": "Forbidden"}, status=403)
 
     def do_POST(self) -> None:
-        length = int(self.headers.get("Content-Length", "0"))
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = max(0, int(raw_len))
+        except ValueError:
+            self._send_json({"error": "Invalid Content-Length header"}, status=400)
+            return
         body = self.rfile.read(length) if length > 0 else b"{}"
-        payload = json.loads(body.decode("utf-8")) if body else {}
+        try:
+            payload = json.loads(body.decode("utf-8")) if body else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json({"error": "Invalid JSON request body"}, status=400)
+            return
+        if not isinstance(payload, dict):
+            self._send_json({"error": "JSON body must be an object"}, status=400)
+            return
         action = self.path.split("?", 1)[0].replace("/api/", "", 1)
 
         try:
@@ -356,13 +494,14 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     return
                 token = AUTH_STORE.create_session(worker)
                 cookie_val = (
-                    f"{auth.SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; "
+                    f"{auth.SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; {self._cookie_security_attrs()}; "
                     f"Max-Age={auth.SESSION_TTL_SECONDS}"
                 )
                 self._send_json(
                     {
                         "kind": "auth_login",
                         "authenticated": True,
+                        "sessionToken": token,
                         "worker": worker,
                         "campSummary": eng.get_camp_summary(),
                         "modelMetrics": eng.get_training_metrics(),
@@ -380,7 +519,7 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     _clear_worker_screening_state(worker_sess["tokenHash"])
                 if tok:
                     AUTH_STORE.revoke_session(tok)
-                clear_cookie = f"{auth.SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+                clear_cookie = f"{auth.SESSION_COOKIE_NAME}=; Path=/; HttpOnly; {self._cookie_security_attrs()}; Max-Age=0"
                 self._send_json(
                     {"kind": "auth_logout", "authenticated": False, "worker": None},
                     extra_headers=[("Set-Cookie", clear_cookie)],
@@ -506,7 +645,12 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 uri = str(payload.get("imageDataUri", ""))
                 if "," in uri:
                     b64 = uri.split(",", 1)[1]
-                    rgb = eng.load_rgb_float(base64.b64decode(b64))
+                    try:
+                        img_bytes = base64.b64decode(b64, validate=True)
+                        rgb = eng.load_rgb_float(img_bytes)
+                    except Exception:
+                        self._send_json({"error": "Invalid or unsupported retinal image file."}, status=400)
+                        return
                     res = _run_pipeline(rgb, payload, owner_token_hash=tok_hash)
                     self._send_json(res)
                 else:
@@ -514,9 +658,9 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 return
 
             if action == "fetch_voice_clip":
-                with _SESSION_LOCK:
-                    last_s = _WORKER_LAST_SESSION.get(tok_hash) or {}
-                    tri = last_s.get("triage")
+                sid = str(payload.get("sessionId") or "")
+                last_s = _get_worker_screening_session(sid, tok_hash)
+                tri = last_s.get("triage")
                 lang = str(payload.get("language", "en"))
                 if tri:
                     self._send_json({
@@ -530,11 +674,7 @@ class RetinaHandler(BaseHTTPRequestHandler):
 
             if action == "save_camp_record":
                 sid = str(payload.get("sessionId") or "")
-                with _SESSION_LOCK:
-                    cand = _SESSIONS_BY_ID.get(sid)
-                    if cand and cand.get("ownerTokenHash") != tok_hash:
-                        cand = None
-                    sess = dict(cand or _WORKER_LAST_SESSION.get(tok_hash) or {})
+                sess = _get_worker_screening_session(sid, tok_hash)
                 if not sess:
                     self._send_json({"error": "No active screening session"}, status=400)
                     return
@@ -549,6 +689,7 @@ class RetinaHandler(BaseHTTPRequestHandler):
                     or "Primary Health Centre"
                 )
                 rec = {
+                    "sessionId": sess.get("sessionId") or sid,
                     "patientName": meta.get("patientName", ""),
                     "patientId": meta.get("patientId", _next_auto_patient_id()),
                     "age": meta.get("age", ""),
@@ -575,11 +716,7 @@ class RetinaHandler(BaseHTTPRequestHandler):
 
             if action == "generate_pdf":
                 sid = str(payload.get("sessionId") or "")
-                with _SESSION_LOCK:
-                    cand = _SESSIONS_BY_ID.get(sid)
-                    if cand and cand.get("ownerTokenHash") != tok_hash:
-                        cand = None
-                    sess = dict(cand or _WORKER_LAST_SESSION.get(tok_hash) or {})
+                sess = _get_worker_screening_session(sid, tok_hash)
                 if not sess or "prep" not in sess:
                     self._send_json({"error": "Run a gradable image first"}, status=400)
                     return
@@ -605,13 +742,12 @@ class RetinaHandler(BaseHTTPRequestHandler):
                 })
                 return
 
-            self.send_error(404, f"Unknown endpoint: {action}")
+            self._send_json({"error": f"Unknown endpoint: {action}"}, status=404)
         except Exception as exc:
             self._send_json({"error": str(exc)}, status=500)
 
 
 def _run_pipeline(rgb: Any, meta: Dict[str, Any], owner_token_hash: str) -> Dict[str, Any]:
-    global _SESSION_COUNTER
     quality = eng.check_fundus_quality(rgb)
     phc_recs = oph.recommend_ophthalmologists(
         phc_id=meta.get("phcId"),
@@ -627,9 +763,9 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any], owner_token_hash: str) -> Dict
             {"counts": {"exudateClusters": 0, "haemorrhageClusters": 0, "maCandidates": 0}, "hasSignificantFindings": False},
         )
         with _SESSION_LOCK:
-            _SESSION_COUNTER += 1
-            sid = f"sess_{_SESSION_COUNTER}"
+            sid = f"sess_{uuid.uuid4().hex[:12]}"
             sess_obj = {
+                "sessionId": sid,
                 "ownerTokenHash": owner_token_hash,
                 "patientMeta": meta,
                 "quality": quality,
@@ -674,9 +810,9 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any], owner_token_hash: str) -> Dict
     )
 
     with _SESSION_LOCK:
-        _SESSION_COUNTER += 1
-        sid = f"sess_{_SESSION_COUNTER}"
+        sid = f"sess_{uuid.uuid4().hex[:12]}"
         sess_obj = {
+            "sessionId": sid,
             "ownerTokenHash": owner_token_hash,
             "patientMeta": meta,
             "quality": quality,
@@ -728,14 +864,39 @@ def _run_pipeline(rgb: Any, meta: Dict[str, Any], owner_token_hash: str) -> Dict
     }
 
 
-def main(port: int = 8765, open_browser: bool = True) -> None:
+def main(
+    port: Optional[int] = None,
+    host: Optional[str] = None,
+    open_browser: Optional[bool] = None,
+    api_only: Optional[bool] = None,
+    cors_origins: Optional[str] = None,
+) -> None:
+    global API_ONLY_MODE, CORS_ALLOW_ORIGINS
+    if api_only is not None:
+        API_ONLY_MODE = bool(api_only)
+    if cors_origins is not None:
+        CORS_ALLOW_ORIGINS = cors_origins.strip() or "*"
+
+    env_port = os.environ.get("PORT")
+    resolved_port = int(port if port is not None else (env_port or "8765"))
+    default_host = "0.0.0.0" if env_port else "127.0.0.1"
+    resolved_host = host or os.environ.get("HOST") or default_host
+    should_open = (
+        open_browser
+        if open_browser is not None
+        else (not env_port and not API_ONLY_MODE)
+    )
+
     eng.ensure_demo_cases()
     eng.ensure_voice_clips()
-    server = ThreadingHTTPServer(("127.0.0.1", port), RetinaHandler)
-    url = f"http://127.0.0.1:{port}/"
-    print(f"DR-Scan Web App running at {url}")
+    threading.Thread(target=eng._get_trained_cnn, args=("efficientnet_b0",), daemon=True).start()
+    server = ThreadingHTTPServer((resolved_host, resolved_port), RetinaHandler)
+    display_host = "127.0.0.1" if resolved_host == "0.0.0.0" else resolved_host
+    url = f"http://{display_host}:{resolved_port}/"
+    mode_label = "Backend API (API-Only)" if API_ONLY_MODE else "Combined Web App"
+    print(f"DR-Scan {mode_label} running at {url} (bound to {resolved_host}:{resolved_port})")
     print("Press Ctrl+C to stop.")
-    if open_browser:
+    if should_open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
@@ -745,4 +906,17 @@ def main(port: int = 8765, open_browser: bool = True) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="DR-Scan Screening Web / API Server")
+    parser.add_argument("--host", default=None, help="Bind address (default 127.0.0.1, or 0.0.0.0 if PORT env is set)")
+    parser.add_argument("--port", type=int, default=None, help="Port to listen on (default PORT env or 8765)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not launch browser automatically")
+    parser.add_argument("--api-only", action="store_true", help="Serve API and PDF endpoints only (no static UI)")
+    parser.add_argument("--cors-origins", default=None, help="Allowed CORS origins (comma-separated or '*')")
+    cli_args = parser.parse_args()
+    main(
+        port=cli_args.port,
+        host=cli_args.host,
+        open_browser=False if cli_args.no_browser else None,
+        api_only=True if cli_args.api_only else None,
+        cors_origins=cli_args.cors_origins,
+    )

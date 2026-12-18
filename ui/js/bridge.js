@@ -21,6 +21,178 @@ let isAuthenticated = false;
 let currentWorker = null;
 let pendingAuthTab = null;
 let sessionSavedToCamp = false;
+let activePdfBlobUrl = "";
+
+const SESSION_TOKEN_KEY = "drscan_session_token";
+const API_BASE_OVERRIDE_KEY = "drscan_api_base";
+
+function _normalizeBaseUrl(raw) {
+  const s = String(raw || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      return u.origin + u.pathname.replace(/\/+$/, "");
+    }
+  } catch (_) {}
+  return "";
+}
+
+function getApiBase() {
+  try {
+    const params = new URLSearchParams(window.location.search || "");
+    const qApi = params.get("api");
+    if (qApi !== null) {
+      if (qApi.trim() === "") {
+        sessionStorage.removeItem(API_BASE_OVERRIDE_KEY);
+      } else {
+        const normQ = _normalizeBaseUrl(qApi);
+        if (normQ) {
+          sessionStorage.setItem(API_BASE_OVERRIDE_KEY, normQ);
+          return normQ;
+        }
+      }
+    }
+    const stored = sessionStorage.getItem(API_BASE_OVERRIDE_KEY);
+    if (stored) {
+      const normS = _normalizeBaseUrl(stored);
+      if (normS) return normS;
+    }
+  } catch (_) {}
+
+  if (window.DR_SCAN_CONFIG && window.DR_SCAN_CONFIG.apiBaseUrl) {
+    const normC = _normalizeBaseUrl(window.DR_SCAN_CONFIG.apiBaseUrl);
+    if (normC) return normC;
+  }
+
+  const metaTag = document.querySelector('meta[name="dr-api-base"]');
+  if (metaTag && metaTag.content) {
+    const normM = _normalizeBaseUrl(metaTag.content);
+    if (normM) return normM;
+  }
+
+  const h = window.location.hostname;
+  const p = window.location.port;
+  if ((h === "127.0.0.1" || h === "localhost") && ["3000", "4173", "5173", "5500", "8080"].includes(p)) {
+    return `http://${h}:8000`;
+  }
+  return "";
+}
+
+function apiUrl(path) {
+  if (/^https?:\/\//i.test(path)) return path;
+  const cleanPath = path.startsWith("/") ? path : ("/" + path);
+  const base = getApiBase();
+  return base ? `${base}${cleanPath}` : cleanPath;
+}
+
+function isCrossOriginApi() {
+  const base = getApiBase();
+  if (!base) return false;
+  try {
+    return new URL(base, window.location.href).origin !== window.location.origin;
+  } catch (_) {
+    return true;
+  }
+}
+
+function getAuthToken() {
+  try {
+    return sessionStorage.getItem(SESSION_TOKEN_KEY) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function setAuthToken(tok) {
+  try {
+    if (tok) sessionStorage.setItem(SESSION_TOKEN_KEY, String(tok));
+    else sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  } catch (_) {}
+}
+
+async function _readJsonSafe(resp) {
+  const raw = await resp.text();
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch (_) {
+    const apiHint = getApiBase() || window.location.origin;
+    throw new Error(`Unexpected server response from ${apiHint} (HTTP ${resp.status}). Check Backend URL / DR_API_BASE_URL.`);
+  }
+}
+
+function apiFetch(path, options = {}) {
+  const opts = { ...options };
+  const headers = new Headers(opts.headers || {});
+  const tok = getAuthToken();
+  if (tok && !headers.has("X-Session-Token")) {
+    headers.set("X-Session-Token", tok);
+  }
+  opts.headers = headers;
+  if (!opts.credentials) {
+    opts.credentials = isCrossOriginApi() ? "omit" : "same-origin";
+  }
+  return fetch(apiUrl(path), opts);
+}
+
+function _revokeActivePdfBlob() {
+  if (activePdfBlobUrl) {
+    try { URL.revokeObjectURL(activePdfBlobUrl); } catch (_) {}
+    activePdfBlobUrl = "";
+  }
+}
+
+async function fetchAuthenticatedPdfBlobUrl(pdfPath) {
+  const resp = await apiFetch(pdfPath, { method: "GET" });
+  if (resp.status === 401) {
+    let msg = "Please sign in as a PHC worker to view clinical PDF reports.";
+    try {
+      const errData = await resp.json();
+      if (errData && errData.error) msg = errData.error;
+    } catch (_) {}
+    _handleUnauthorized(msg);
+    return "";
+  }
+  if (!resp.ok) {
+    throw new Error(`Unable to load PDF (HTTP ${resp.status})`);
+  }
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
+}
+
+async function openProtectedPdf(pdfPath, summaryHtml = "") {
+  try {
+    const blobUrl = await fetchAuthenticatedPdfBlobUrl(pdfPath);
+    if (!blobUrl) return;
+    _revokeActivePdfBlob();
+    activePdfBlobUrl = blobUrl;
+
+    const fileName = (String(pdfPath).split("/").pop() || "DR_Screening_Report.pdf").split("?")[0];
+    const dl = document.getElementById("pdfDownloadLink");
+    const openLink = document.getElementById("pdfOpenTabLink");
+    const frame = document.getElementById("pdfPreviewFrame");
+    const sumEl = document.getElementById("pdfModalSummary");
+    if (sumEl) {
+      if (summaryHtml) {
+        sumEl.innerHTML = summaryHtml;
+        sumEl.classList.remove("hidden");
+      } else {
+        sumEl.innerHTML = "";
+        sumEl.classList.add("hidden");
+      }
+    }
+    if (dl) {
+      dl.href = blobUrl;
+      dl.setAttribute("download", fileName);
+    }
+    if (openLink) openLink.href = blobUrl;
+    if (frame) frame.src = blobUrl;
+    document.getElementById("pdfPreviewModal").classList.remove("hidden");
+  } catch (err) {
+    showToast((err && err.message) || "Unable to open PDF report", "⚠");
+  }
+}
 
 function escHtml(str) {
   return String(str ?? "")
@@ -54,13 +226,12 @@ async function sendToBackend(action, payload) {
   }
 
   try {
-    const resp = await fetch("/api/" + action, {
+    const resp = await apiFetch("/api/" + action, {
       method: "POST",
-      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload || {})
     });
-    const data = await resp.json();
+    const data = await _readJsonSafe(resp);
     if (resp.status === 401) {
       _handleUnauthorized(data.error || "Please log in with your PHC worker credentials.");
       return null;
@@ -131,6 +302,7 @@ function _applyWorkerDefaultPhc() {
 function _handleUnauthorized(noticeMsg) {
   isAuthenticated = false;
   currentWorker = null;
+  setAuthToken("");
   _syncAuthChrome();
   resetScreeningDashboard(false, false);
   _clearCampViewData();
@@ -224,13 +396,12 @@ async function submitPhcLogin(evt) {
   btn.textContent = "Verifying Credentials...";
 
   try {
-    const resp = await fetch("/api/auth/login", {
+    const resp = await apiFetch("/api/auth/login", {
       method: "POST",
-      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password })
     });
-    const data = await resp.json();
+    const data = await _readJsonSafe(resp);
     pEl.value = "";
 
     if (!resp.ok || !data.authenticated) {
@@ -239,6 +410,9 @@ async function submitPhcLogin(evt) {
       return;
     }
 
+    if (data.sessionToken) {
+      setAuthToken(data.sessionToken);
+    }
     handleBackendPayload(data);
     const dest = pendingAuthTab || "screening";
     pendingAuthTab = null;
@@ -256,9 +430,8 @@ async function submitPhcLogin(evt) {
 async function logoutPhcWorker() {
   if (!matlabComponent) {
     try {
-      await fetch("/api/auth/logout", {
+      await apiFetch("/api/auth/logout", {
         method: "POST",
-        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: "{}"
       });
@@ -267,20 +440,12 @@ async function logoutPhcWorker() {
   isAuthenticated = false;
   currentWorker = null;
   pendingAuthTab = null;
+  setAuthToken("");
   _syncAuthChrome();
   resetScreeningDashboard(false, false);
   _clearCampViewData();
   goHome();
   showToast("Logged out of PHC Worker session", "✓");
-}
-
-function handleGetStarted() {
-  if (isAuthenticated) {
-    switchMainTab("screening");
-  } else {
-    pendingAuthTab = "screening";
-    openAuthView("phc", "Sign in with your PHC Worker credentials to start retinal screening.");
-  }
 }
 
 function openPublicSpecialists() {
@@ -357,8 +522,13 @@ function switchMainTab(tab) {
 function closePdfModal() {
   const modal = document.getElementById("pdfPreviewModal");
   const frame = document.getElementById("pdfPreviewFrame");
+  const dl = document.getElementById("pdfDownloadLink");
+  const openLink = document.getElementById("pdfOpenTabLink");
   const sum = document.getElementById("pdfModalSummary");
   if (frame) frame.src = "about:blank";
+  if (dl) dl.href = "#";
+  if (openLink) openLink.href = "#";
+  _revokeActivePdfBlob();
   if (sum) {
     sum.innerHTML = "";
     sum.classList.add("hidden");
@@ -366,12 +536,8 @@ function closePdfModal() {
   if (modal) modal.classList.add("hidden");
 }
 
-function setAppState(stateName, iconChar, textLabel) {
+function setAppState(stateName) {
   document.body.setAttribute("data-state", stateName);
-  const iconEl = document.getElementById("stateIcon");
-  const textEl = document.getElementById("stateText");
-  if (iconEl) iconEl.textContent = iconChar;
-  if (textEl) textEl.textContent = textLabel;
   const sweep = document.getElementById("scanSweepEl");
   if (sweep) sweep.classList.toggle("hidden", stateName !== "analyzing");
 }
@@ -795,9 +961,8 @@ async function useBrowserGps(silentMode = false) {
   // Resolve exact locality / nearest PHC name from backend
   if (!matlabComponent) {
     try {
-      const resp = await fetch("/api/reverse_geocode", {
+      const resp = await apiFetch("/api/reverse_geocode", {
         method: "POST",
-        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lat, lon, allowLiveSearch: true })
       });
@@ -971,13 +1136,12 @@ async function processUploadedFiles(rawFiles) {
     meta.filename = f.name;
     meta.uploadSource = "upload";
 
-    const resp = await fetch("/api/upload_and_screen", {
+    const resp = await apiFetch("/api/upload_and_screen", {
       method: "POST",
-      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(meta)
     });
-    const resData = await resp.json();
+    const resData = await _readJsonSafe(resp);
     if (resp.status === 401) {
       _handleUnauthorized(resData.error);
       return;
@@ -1129,9 +1293,8 @@ function resetScreeningDashboard(notifyBackend = true, keepGps = true) {
   setAppState("idle", "●", "Ready for Next Patient");
 
   if (notifyBackend && !matlabComponent && isAuthenticated) {
-    fetch("/api/reset_session", {
+    apiFetch("/api/reset_session", {
       method: "POST",
-      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: "{}"
     }).catch(() => {});
@@ -1160,7 +1323,10 @@ function changeLanguage(langCode) {
     document.getElementById("localizedAdviceText").textContent =
       currentState.adviceByLang[langCode] || currentState.adviceByLang.en;
   }
-  sendToBackend("fetch_voice_clip", { language: langCode });
+  sendToBackend("fetch_voice_clip", {
+    language: langCode,
+    sessionId: currentState ? (currentState.sessionId || "") : ""
+  });
 }
 
 function playVoiceClip() {
@@ -1213,13 +1379,12 @@ async function saveCurrentToCamp(silent = false, extraPdfUrl = "") {
     return null;
   }
   try {
-    const resp = await fetch("/api/save_camp_record", {
+    const resp = await apiFetch("/api/save_camp_record", {
       method: "POST",
-      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    const data = await resp.json();
+    const data = await _readJsonSafe(resp);
     if (resp.status === 401) {
       _handleUnauthorized(data.error);
       return null;
@@ -1262,13 +1427,12 @@ async function generatePdfReport() {
   }
 
   try {
-    const resp = await fetch("/api/generate_pdf", {
+    const resp = await apiFetch("/api/generate_pdf", {
       method: "POST",
-      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    const data = await resp.json();
+    const data = await _readJsonSafe(resp);
     if (resp.status === 401) {
       _handleUnauthorized(data.error);
       return;
@@ -1278,10 +1442,8 @@ async function generatePdfReport() {
       return;
     }
 
-    // Ensure patient record is preserved in History before resetting dashboard
-    if (!sessionSavedToCamp) {
-      await saveCurrentToCamp(true, data.pdfUrl || "");
-    }
+    // Ensure patient record is preserved/updated with pdfUrl in History before resetting dashboard
+    await saveCurrentToCamp(true, data.pdfUrl || "");
 
     handleBackendPayload(data);
   } catch (err) {
@@ -1331,9 +1493,16 @@ function updateOverlayOpacity(val) {
 function handleBackendPayload(data) {
   if (!data) return;
 
+  if (typeof data.sessionToken === "string" && data.sessionToken) {
+    setAuthToken(data.sessionToken);
+  }
+
   if (typeof data.authenticated === "boolean") {
     isAuthenticated = data.authenticated;
     currentWorker = data.worker || null;
+    if (!isAuthenticated) {
+      setAuthToken("");
+    }
     _syncAuthChrome();
   }
 
@@ -1466,29 +1635,23 @@ function handleBackendPayload(data) {
   }
 
   if (data.kind === "pdf_generated") {
-    const sumEl = document.getElementById("pdfModalSummary");
-    if (sumEl && currentState) {
-      sumEl.innerHTML = `
+    let summaryHtml = "";
+    if (currentState) {
+      summaryHtml = `
         <span>Patient: <strong>${escHtml(currentState.patientName || "")}</strong></span>
         <span>ID: <strong>${escHtml(currentState.patientId || "--")}</strong></span>
         <span>Age / Diabetes: <strong>${escHtml(currentState.age)} / ${escHtml(currentState.diabetesYears)} yrs</strong></span>
         <span>Grade: <strong>${escHtml(currentState.gradeName || "")} (${((currentState.confidence || 0) * 100).toFixed(1)}%)</strong></span>
         <span>Triage: <strong>${escHtml(currentState.triageLabel || "")}</strong></span>
       `;
-      sumEl.classList.remove("hidden");
     }
-    if (data.pdfUrl) {
-      const dl = document.getElementById("pdfDownloadLink");
-      const openLink = document.getElementById("pdfOpenTabLink");
-      const frame = document.getElementById("pdfPreviewFrame");
-      if (dl) dl.href = data.pdfUrl;
-      if (openLink) openLink.href = data.pdfUrl;
-      if (frame) frame.src = data.pdfUrl;
-      document.getElementById("pdfPreviewModal").classList.remove("hidden");
-    }
+    const pdfUrl = data.pdfUrl || "";
     // Requirement 5: Automatically reset the active dashboard for the next patient
     // once report generation completes (preserving saved history & PDF files).
     resetScreeningDashboard(true, true);
+    if (pdfUrl) {
+      openProtectedPdf(pdfUrl, summaryHtml);
+    }
     showToast("Report generated & saved! Dashboard reset for next patient.", "✓");
   }
 
@@ -1672,7 +1835,7 @@ function renderCampSummary(summary) {
   }
   tbody.innerHTML = recs.map((r) => {
     const pdfCell = r.pdfUrl
-      ? `<a class="btn btn-secondary btn-sm" href="${escHtml(r.pdfUrl)}" target="_blank" rel="noopener">PDF ↗</a>`
+      ? `<button type="button" class="btn btn-secondary btn-sm" onclick='openProtectedPdf(${JSON.stringify(r.pdfUrl)})'>PDF ↗</button>`
       : `<span style="color:var(--text-muted);">--</span>`;
     return `
       <tr>
