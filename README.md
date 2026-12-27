@@ -87,3 +87,5 @@ compTable = runSeparateEvaluations(te, ...
 - `src/eval/` — Evaluation metrics (QWK, Per-Class P/R/F1, Confusion Matrix, Sens/Spec)
 - `tests/` — Standalone verification scripts for Modules 1–7 (`test_mod1_...` to `test_end_to_end_pipeline.m`)
 - `docs/` — Web hosting requirements & limitations, 5-minute demo script, and Viva Q&A
+
+Demonstrated for SEPM tool activity.
